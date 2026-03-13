@@ -143,12 +143,33 @@ class VectorStoreService:
             )
             
             if results["ids"]:
+                chunk_count = len(results["ids"])
                 self.collection.delete(ids=results["ids"])
-                logger.info(f"Deleted {len(results['ids'])} chunks for document {document_id}")
+
+                # DSGVO: Post-Delete-Verifikation — sicherstellen dass keine Vektordaten verbleiben
+                verify = self.collection.get(
+                    where={"document_id": document_id},
+                    include=["metadatas"]
+                )
+                if verify["ids"]:
+                    remaining = len(verify["ids"])
+                    logger.error(
+                        f"ChromaDB-Loeschung unvollstaendig fuer {document_id}: "
+                        f"{remaining} Eintraege verbleiben"
+                    )
+                    raise Exception(
+                        f"ChromaDB: Vektordaten fuer {document_id} konnten nicht vollstaendig "
+                        f"geloescht werden: {remaining} Eintraege verbleiben"
+                    )
+
+                logger.info(
+                    f"ChromaDB-Loeschung verifiziert fuer {document_id}: "
+                    f"{chunk_count} Chunks entfernt, 0 verbleibend"
+                )
                 return True
-            
+
             return False
-            
+
         except Exception as e:
             logger.error(f"Delete error: {e}")
             return False

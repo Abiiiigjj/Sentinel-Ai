@@ -16,6 +16,11 @@ services:
     mem_limit: 2g
     memswap_limit: 3g
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/health"]
       interval: 30s
@@ -23,22 +28,6 @@ services:
       retries: 3
       start_period: 60s
 
-  frontend:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    container_name: sentinelai-frontend
-    network_mode: "host"
-    environment:
-      - SERVICE_TYPE=frontend
-      - API_BASE=http://127.0.0.1:8000
-    volumes:
-      - ../data:/app/data:ro
-    mem_limit: 512m
-    memswap_limit: 768m
-    depends_on:
-      - backend
-    restart: unless-stopped
 
   watcher:
     build:
@@ -55,3 +44,8 @@ services:
     mem_limit: 256m
     memswap_limit: 384m
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"

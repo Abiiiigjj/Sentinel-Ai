@@ -1,61 +1,39 @@
-# Dependencies
-node_modules/
-
-# Build output
-dist/
-build/
-
-# Environment files
-.env
-.env.local
-.env.*.local
-
-# Data directories (persistent data)
-data/
-*.db
-*.sqlite
-
-# Logs
-logs/
-*.log
-npm-debug.log*
-
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# OS
-.DS_Store
-Thumbs.db
-
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-env/
-venv/
-.venv/
 *.egg-info/
-.eggs/
+.venv/
+venv/
+*.whl
 
-# Docker
-.docker/
+# Environment
+.env
+.env.local
 
-# Temporary files
-tmp/
-temp/
-*.tmp
+# Data (lokal, nicht ins Repo)
+data/
+inbox/
+logs/
 
-# Test coverage
-coverage/
-.coverage
-htmlcov/
+# IDE
+.vscode/
+.idea/
+*.sw?
 
-# Models (too large for git)
-*.gguf
-*.bin
-models/
+# Node (website/)
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Debug/Temp
+*.log
+npm-debug.log*
+DEBUGGING_SESSION_*.md
+CONTAINERCONFIG_FIX.md
+
+# Archives
+*.zip
+
+# OS
+.DS_Store

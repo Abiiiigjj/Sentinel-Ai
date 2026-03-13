@@ -1,0 +1,406 @@
+ Plan: Gemini-Entfernung & echte Ollama-Integration (website/)                                                                                                                                                                                
+                                                                                                                                                                                                                                            
+ Kontext
+
+ Das website/-Projekt (React/TypeScript/Vite) behauptet lokale DSGVO-konforme KI zu demonstrieren.
+ Tatsächlich sendet es alle Nutzerdaten an Google Gemini API. Die SYSTEM_INSTRUCTION weist die KI
+ sogar aktiv an, Datenschutz zu bestätigen während Daten zu Google gehen. Das ist keine Demo-Schwäche
+ — das ist bewusste Täuschung.
+
+ Ziel: Browser → FastAPI Backend (localhost:8000) → Ollama (localhost:11434).
+ Keine externen Calls mehr. Metriken die lügen werden entfernt oder durch echte Werte ersetzt.
+
+ ---
+ Architektur nach der Migration
+
+ Browser (website/ Vite-App)
+   └─ fetch POST /chat/stream      (raw text chunks)
+   └─ fetch GET  /health           (ollama_connected: bool)
+   └─ fetch GET  /info             (model: string)  ← neu
+         │
+         ▼
+ FastAPI Backend (localhost:8000)   ← CORS um :3000/:5173 erweitern
+         │
+         ▼
+ Ollama (localhost:11434)           ← unverändert
+
+ ---
+ Schritt 1 — Backend: CORS + /info Endpoint
+
+ Datei: src/backend/main.py
+
+ 1a — CORS (Zeilen 143-148)
+
+ # VORHER
+ allow_origins=[
+     "http://localhost:8501",
+     "http://127.0.0.1:8501",
+ ],
+
+ # NACHHER
+ allow_origins=[
+     "http://localhost:8501",
+     "http://127.0.0.1:8501",
+     "http://localhost:3000",
+     "http://127.0.0.1:3000",
+     "http://localhost:5173",
+     "http://127.0.0.1:5173",
+ ],
+
+ 1b — /info Endpoint (nach GET /health, ca. Zeile 278)
+
+ @app.get("/info")
+ async def get_info():
+     """Basisinfos für Frontend-Anzeige."""
+     return {
+         "model": settings.LLM_MODEL,
+         "version": "1.0.0",
+         "mode": "local-inference"
+     }
+
+ Danach: docker compose up --build oder Backend-Service neustarten.
+
+ ---
+ Schritt 2 — geminiService.ts komplett ersetzen
+
+ Datei: website/services/geminiService.ts
+
+ Komplette Neufassung — kein Google-Import mehr:
+
+ const BACKEND_URL = import.meta.env.VITE_BACKEND_URL ?? 'http://localhost:8000';
+
+ export async function* streamLocalSimulation(
+   history: { role: string; content: string }[],
+   message: string
+ ): AsyncGenerator<string> {
+   const messages = [...history, { role: 'user', content: message }];
+
+   const response = await fetch(`${BACKEND_URL}/chat/stream`, {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/json' },
+     body: JSON.stringify({ messages, use_rag: false }),
+   });
+
+   if (!response.ok || !response.body) {
+     throw new Error(`Backend error: ${response.status}`);
+   }
+
+   const reader = response.body.getReader();
+   const decoder = new TextDecoder();
+
+   while (true) {
+     const { done, value } = await reader.read();
+     if (done) break;
+     const chunk = decoder.decode(value, { stream: true });
+     if (chunk) yield chunk;
+   }
+ }
+
+ // Lokale PII-Detection — kein externer Call, kein Datenaustritt
+ export function analyzeCompliance(text: string): {
+   piiDetected: boolean;
+   summary: string;
+ } {
+   const patterns = [
+     /\b[A-ZÄÖÜ][a-zäöü]+ [A-ZÄÖÜ][a-zäöü]+\b/,
+     /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}\b/,
+     /\b(\+49|0049|0)[1-9][0-9\s\-\/]{7,14}\b/,
+     /\b\d{2}\.\d{2}\.\d{4}\b/,
+     /\b\d{5}\b/,
+     /\b(IBAN|DE)\d{2}[ ]?\d{4}/,
+   ];
+   const matched = patterns.some(p => p.test(text));
+   return { piiDetected: matched, summary: matched ? 'PII erkannt' : 'Kein PII' };
+ }
+
+ Wichtig: analyzeCompliance ist jetzt synchron (kein async/await). DemoChat.tsx muss
+ entsprechend angepasst werden (kein await mehr beim Aufruf).
+
+ ---
+ Schritt 3 — types.ts bereinigen
+
+ Datei: website/types.ts
+
+ // NACHHER (komplett)
+ export interface ChatMessage {
+   role: 'user' | 'model';
+   text: string;
+   timestamp: Date;
+   metadata?: {
+     latency?: number; // ms, gemessen per performance.now()
+   };
+ }
+ // RiskLevel und ComplianceCheck entfernt — waren nie genutzt
+
+ ---
+ Schritt 4 — DemoChat.tsx anpassen
+
+ Datei: website/components/DemoChat.tsx
+
+ 4a — Imports (Zeile 1-4)
+
+ // ÄNDERN: geminiService → ollamaService-Aufruf bleibt gleicher Dateiname
+ // analyzeCompliance ist jetzt sync, kein Typ-Problem
+
+ // NEU: useCallback nicht nötig, aber modelName + backendOnline State
+
+ 4b — State-Variablen (Zeile 14-17)
+
+ // ENTFERNEN:
+ const [vramUsage, setVramUsage] = useState(4.2);
+
+ // HINZUFÜGEN:
+ const [modelName, setModelName] = useState<string>('');
+ const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+
+ 4c — useEffect: Health + Model-Name beim Mount (nach Zeile 23)
+
+ useEffect(() => {
+   Promise.all([
+     fetch(`${import.meta.env.VITE_BACKEND_URL ?? 'http://localhost:8000'}/health`)
+       .then(r => r.json()).catch(() => ({ ollama_connected: false })),
+     fetch(`${import.meta.env.VITE_BACKEND_URL ?? 'http://localhost:8000'}/info`)
+       .then(r => r.json()).catch(() => ({ model: 'unbekannt' })),
+   ]).then(([health, info]) => {
+     setBackendOnline(health.ollama_connected);
+     setModelName(info.model ?? 'unbekannt');
+   });
+ }, []);
+
+ 4d — handleSubmit komplett (Zeile 25-87)
+
+ const handleSubmit = async (e: React.FormEvent) => {
+   e.preventDefault();
+   if (!input.trim() || isThinking) return;
+
+   const userMsg: ChatMessage = { role: 'user', text: input, timestamp: new Date() };
+   setMessages(prev => [...prev, userMsg]);
+   setInput('');
+   setIsThinking(true);
+
+   // Lokale PII-Analyse — synchron, kein externer Call
+   const compliance = analyzeCompliance(userMsg.text);
+   setComplianceStatus(compliance.piiDetected ? 'warning' : 'secure');
+
+   // History-Konvertierung: 'model' → 'assistant' (FastAPI erwartet OpenAI-Format)
+   const history = messages.map(m => ({
+     role: m.role === 'model' ? 'assistant' : m.role,
+     content: m.text,
+   }));
+
+   const startTime = performance.now();
+
+   try {
+     const stream = streamLocalSimulation(history, userMsg.text);
+
+     let fullResponse = '';
+     const modelMsg: ChatMessage = {
+       role: 'model',
+       text: '',
+       timestamp: new Date(),
+       metadata: { latency: 0 },
+     };
+     setMessages(prev => [...prev, modelMsg]);
+
+     for await (const chunk of stream) {
+       fullResponse += chunk;
+       setMessages(prev => {
+         const arr = [...prev];
+         arr[arr.length - 1] = { ...arr[arr.length - 1], text: fullResponse };
+         return arr;
+       });
+     }
+
+     // Echte Latenz
+     const latencyMs = Math.round(performance.now() - startTime);
+     setMessages(prev => {
+       const arr = [...prev];
+       const last = arr[arr.length - 1];
+       return [...arr.slice(0, -1), { ...last, metadata: { latency: latencyMs } }];
+     });
+
+   } catch {
+     setMessages(prev => [...prev, {
+       role: 'model',
+       text: 'Fehler: SentinelAI-Backend nicht erreichbar. Ist der Service gestartet?',
+       timestamp: new Date(),
+     }]);
+   } finally {
+     setIsThinking(false);
+   }
+ };
+
+ 4e — Header (Zeile 98-106)
+
+ // ENTFERNEN: session_id hardcoded, MODEL: LLAMA...
+ // ERSETZEN:
+ <span className="font-mono text-sm">sentinell · local inference</span>
+ // ...
+ <span className="text-gray-500 font-mono text-xs">
+   {modelName ? modelName.split(':')[0].toUpperCase() : '...'}
+ </span>
+ <span className={`text-xs font-mono ${
+   backendOnline === null ? 'text-gray-500' :
+   backendOnline ? 'text-emerald-400' : 'text-red-400'
+ }`}>
+   {backendOnline === null ? 'PRÜFE...' : backendOnline ? '● ONLINE' : '● OFFLINE'}
+ </span>
+
+ 4f — Nachrichten-Footer (Zeile 121-124)
+
+ // ENTFERNEN: Tokens/s: 64.2
+ // ÄNDERN:
+ <span>Latenz: {msg.metadata?.latency ?? '—'}ms</span>
+ <span>Egress: 0 KB</span>
+
+ 4g — Input-Footer (Zeile 160-161)
+
+ <span>LOKALE INFERENZ AKTIV</span>
+ <span>KEINE DATEN VERLASSEN DAS GERÄT</span>
+
+ 4h — Input-Placeholder (Zeile 148)
+
+ placeholder="Vertrauliche Anfrage eingeben..."
+
+ 4i — Hardware Telemetry Sidebar (Zeile 175-201)
+
+ VRAM + GPU-Block komplett ersetzen durch:
+ <div>
+   <div className="flex justify-between text-xs mb-1">
+     <span className="text-gray-400">Inferenz</span>
+     <span className={isThinking ? 'text-yellow-400' : 'text-gray-500'}>
+       {isThinking ? 'AKTIV' : 'BEREIT'}
+     </span>
+   </div>
+   <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
+     <div className={`h-full bg-yellow-500 transition-all duration-300 ${
+       isThinking ? 'w-full animate-pulse' : 'w-0'
+     }`}></div>
+   </div>
+ </div>
+ <div>
+   <div className="flex justify-between text-xs mb-1">
+     <span className="text-gray-400">Hardware</span>
+     <span className="text-gray-500">CPU (Ryzen 7)</span>
+   </div>
+ </div>
+
+ 4j — Context Window Widget (Zeile 231-245)
+
+ Hardcoded "4k / ~600 Tokens" — komplett entfernen.
+ Das echte Modell hat 128k Context — ein fixes "4k" Widget ist falsch und irreführend.
+
+ ---
+ Schritt 5 — vite.config.ts bereinigen
+
+ Datei: website/vite.config.ts
+
+ // NACHHER
+ import path from 'path';
+ import { defineConfig } from 'vite';
+ import react from '@vitejs/plugin-react';
+
+ export default defineConfig({
+   server: {
+     port: 3000,
+     host: '0.0.0.0',
+   },
+   plugins: [react()],
+   resolve: {
+     alias: {
+       '@': path.resolve(__dirname, '.'),
+     }
+   }
+ });
+ // loadEnv + define-Block vollständig entfernt
+
+ ---
+ Schritt 6 — package.json + index.html bereinigen
+
+ package.json
+
+ // ENTFERNEN aus dependencies:
+ "@google/genai": "^1.40.0"
+
+ index.html — importmap (Zeilen 59-70)
+
+ <script type="importmap">
+ {
+   "imports": {
+     "lucide-react": "https://esm.sh/lucide-react@^0.563.0",
+     "recharts": "https://esm.sh/recharts@^3.7.0",
+     "react/": "https://esm.sh/react@^19.2.4/",
+     "react": "https://esm.sh/react@^19.2.4",
+     "react-dom/": "https://esm.sh/react-dom@^19.2.4/",
+     "react-dom": "https://esm.sh/react-dom@^19.2.4"
+   }
+ }
+ </script>
+ @google/genai Eintrag entfernt.
+
+ ---
+ Schritt 7 — .env.example erstellen
+
+ Datei: website/.env.example (neu)
+
+ # SentinelAI Website — Konfiguration
+ # Kopiere zu .env und passe an
+
+ # FastAPI Backend URL (Standard: lokal auf dem SentinelAI Box)
+ VITE_BACKEND_URL=http://localhost:8000
+
+ ---
+ Schritt 8 — Dokumentation aktualisieren
+
+ Nach jedem abgeschlossenen Schritt:
+ - Nach Schritt 1: MEMORY.md → Backend-CORS und /info-Endpunkt notieren
+ - Nach Schritt 4: MEMORY.md → website/-Architektur aktualisieren (kein Gemini mehr)
+ - Nach Schritt 6: MEMORY.md → Dependency-Cleanup notieren
+ - Final: MEMORY.md → "Offene Punkte" aktualisieren
+
+ ---
+ Kritische Dateien (Reihenfolge)
+
+ 1. src/backend/main.py — CORS + /info (Pflicht, sonst CORS-Fehler im Browser)
+ 2. website/services/geminiService.ts — Kern der Migration
+ 3. website/types.ts — vor DemoChat.tsx (sonst TypeScript-Fehler)
+ 4. website/components/DemoChat.tsx — größte Änderung
+ 5. website/vite.config.ts — define-Block raus
+ 6. website/package.json — Dependency entfernen
+ 7. website/index.html — importmap bereinigen
+ 8. website/.env.example — neu erstellen
+
+ ---
+ Verifikation
+
+ # 1. Backend neustarten
+ cd /home/ahmet/Downloads/SentinelAi
+ docker compose -f deploy/docker-compose.yml up --build -d
+
+ # 2. Website starten
+ cd website && npm install && npm run dev
+
+ # 3. Browser: http://localhost:3000
+ #    → Kein Netzwerktraffic zu Google (DevTools → Network prüfen)
+ #    → Header zeigt echten Modellnamen (z.B. "MISTRAL-NEMO")
+ #    → "● ONLINE" wenn Ollama läuft
+ #    → Chat funktioniert, Latenz wird angezeigt
+ #    → Egress: 0 KB (korrekt)
+
+ ---
+ Security-Bewertung
+
+ ┌───────────────────────────────┬───────────────────────────────────────┬─────────────────────────────┐
+ │            Befund             │                Vorher                 │           Nachher           │
+ ├───────────────────────────────┼───────────────────────────────────────┼─────────────────────────────┤
+ │ 🔴 P0: Daten zu Google        │ Alle Chat-Nachrichten → Google Gemini │ Nur localhost-Traffic       │
+ ├───────────────────────────────┼───────────────────────────────────────┼─────────────────────────────┤
+ │ 🔴 P0: Täuschungs-Instruktion │ KI angewiesen Datenschutz zu lügen    │ Entfernt                    │
+ ├───────────────────────────────┼───────────────────────────────────────┼─────────────────────────────┤
+ │ 🟠 P1: API-Key im Bundle      │ GEMINI_API_KEY im JS-Bundle           │ Nicht mehr nötig            │
+ ├───────────────────────────────┼───────────────────────────────────────┼─────────────────────────────┤
+ │ 🟡 P2: Falsche UI-Metriken    │ 8 falsche Werte                       │ Echte Latenz, Rest entfernt │
+ ├───────────────────────────────┼───────────────────────────────────────┼─────────────────────────────┤
+ │ 🔵 P3: CDN-Abhängigkeiten     │ Gemini SDK via esm.sh                 │ Entfernt, Rest bleibt       │
+ └───────────────────────────────┴───────────────────────────────────────┴─────────────────────────────┘
+

@@ -67,8 +67,13 @@ class PIIService:
         "sozialversicherung": r'\b\d{2}[\s]?\d{6}[\s]?[A-Z][\s]?\d{3}\b',  # German social security
         "kreditkarte": r'\b(?:\d{4}[\s\-]?){3}\d{4}\b',  # Credit card (16 digits)
         "ip_address": r'\b(?:\d{1,3}\.){3}\d{1,3}\b',
+        # Finanzdaten — DSGVO-relevant fuer Steuerberate-Kontext
+        "income": r'(?:Einkommen|Gehalt|Verdienst|Honorar|Einnahmen|Lohn)[:\s]*(\d[\d.,]*\s*(?:EUR|€|CHF|USD))',
+        "balance": r'(?:Kontostand|Saldo|Balance|Guthaben)[:\s]*(-?\d[\d.,]*\s*(?:EUR|€))',
+        "revenue": r'(?:Umsatz|Jahresumsatz|Gewinn|Verlust)[:\s]*(\d[\d.,]*\s*(?:EUR|€))',
+        "tax_amount": r'(?:Steuerbetrag|Steuererstattung|Nachzahlung|Vorauszahlung)[:\s]*(\d[\d.,]*\s*(?:EUR|€))',
     }
-    
+
     # Mask patterns for different PII types
     MASK_PATTERNS = {
         "email": "[EMAIL]",
@@ -81,6 +86,11 @@ class PIIService:
         "sozialversicherung": "[SOZVERS-NR]",
         "kreditkarte": "[KREDITKARTE]",
         "ip_address": "[IP-ADRESSE]",
+        # Finanzdaten-Masken
+        "income": "[EINKOMMEN]",
+        "balance": "[KONTOSTAND]",
+        "revenue": "[UMSATZ]",
+        "tax_amount": "[STEUERBETRAG]",
         "PERSON": "[PERSON]",
         "ORG": "[ORGANISATION]",
         "LOC": "[ORT]",

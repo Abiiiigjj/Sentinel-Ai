@@ -57,9 +57,17 @@ class DatabaseService:
                     keywords TEXT,
                     topics TEXT,
                     last_modified TEXT,
-                    archived BOOLEAN DEFAULT 0
+                    archived BOOLEAN DEFAULT 0,
+                    user_id TEXT DEFAULT 'default'
                 )
             """)
+
+            # Migration: user_id-Spalte zu bestehenden Datenbanken hinzufuegen (idempotent)
+            try:
+                cursor.execute("ALTER TABLE documents ADD COLUMN user_id TEXT DEFAULT 'default'")
+                logger.info("Migration: user_id-Spalte zu documents hinzugefuegt")
+            except Exception:
+                pass  # Spalte existiert bereits — keine Aktion noetig
             
             # Audit log table (append-only, no deletes allowed)
             cursor.execute("""
