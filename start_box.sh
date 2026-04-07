@@ -21,14 +21,31 @@ fi
 
 echo "✅ Docker ist verfügbar"
 
-# Check if Ollama is running on host (optional but recommended)
+# Check if Ollama is running on host — start via systemd if not
 if curl -s http://localhost:11434/api/tags > /dev/null 2>&1; then
-    echo "✅ Ollama läuft auf Host (GPU-Unterstützung aktiv)"
+    echo "✅ Ollama läuft"
 else
-    echo "⚠️  Ollama nicht gefunden auf localhost:11434"
-    echo "   LLM-Features sind eingeschränkt. Starte Ollama mit:"
-    echo "   ollama serve"
-    echo ""
+    echo "⚠️  Ollama nicht erreichbar — versuche systemctl start ollama..."
+    if systemctl start ollama 2>/dev/null; then
+        # Wait up to 30s for Ollama to become ready
+        for i in $(seq 1 15); do
+            if curl -s http://localhost:11434/api/tags > /dev/null 2>&1; then
+                echo "✅ Ollama gestartet"
+                break
+            fi
+            sleep 2
+        done
+        if ! curl -s http://localhost:11434/api/tags > /dev/null 2>&1; then
+            echo "❌ Ollama antwortet nicht nach 30s."
+            echo "   Logs prüfen: journalctl -u ollama -n 50"
+            exit 1
+        fi
+    else
+        echo "❌ systemctl start ollama fehlgeschlagen."
+        echo "   Manuell starten: ollama serve"
+        echo "   Service einrichten: scripts/install.sh"
+        exit 1
+    fi
 fi
 
 # Create data directories if they don't exist
@@ -43,7 +60,7 @@ cd "$(dirname "$0")"
 
 # Stop and remove old SentinelAI containers if they exist
 echo "   Stoppe alte Container..."
-docker-compose -f deploy/docker-compose.yml down 2>/dev/null || true
+docker compose -f deploy/docker-compose.yml down 2>/dev/null || true
 
 # Remove any orphaned containers with sentinelai in name
 OLD_CONTAINERS=$(docker ps -a --format "{{.ID}} {{.Names}}" | grep -i sentinel | awk '{print $1}' || true)
@@ -62,7 +79,7 @@ echo "🚀 Starte SentinelAI Box..."
 echo ""
 
 # Build and start containers (fresh start, no recreation issues)
-docker-compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml up -d --build
 
 echo ""
 echo "⏳ Warte auf Backend-Start..."
@@ -84,20 +101,37 @@ done
 
 if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
     echo "⚠️  Backend-Start dauert länger als erwartet"
-    echo "   Prüfe Logs mit: docker-compose -f deploy/docker-compose.yml logs backend"
+    echo "   Prüfe Logs mit: docker compose -f deploy/docker-compose.yml logs backend"
+fi
+
+# Check frontend health
+echo "⏳ Warte auf Frontend-Start..."
+RETRY_COUNT=0
+while [ $RETRY_COUNT -lt 15 ]; do
+    if curl -s http://localhost:8501/_stcore/health > /dev/null 2>&1; then
+        echo "✅ Frontend ist bereit!"
+        break
+    fi
+    RETRY_COUNT=$((RETRY_COUNT + 1))
+    sleep 2
+done
+
+if [ $RETRY_COUNT -eq 15 ]; then
+    echo "⚠️  Frontend-Start dauert länger als erwartet"
+    echo "   Prüfe Logs mit: docker compose -f deploy/docker-compose.yml logs frontend"
 fi
 
 echo ""
 echo "✅ SentinelAI Box läuft!"
 echo ""
 echo "📊 Status prüfen:"
-echo "   docker-compose -f deploy/docker-compose.yml ps"
+echo "   docker compose -f deploy/docker-compose.yml ps"
 echo ""
 echo "📝 Logs anzeigen:"
-echo "   docker-compose -f deploy/docker-compose.yml logs -f"
+echo "   docker compose -f deploy/docker-compose.yml logs -f"
 echo ""
 echo "🛑 System stoppen:"
-echo "   docker-compose -f deploy/docker-compose.yml down"
+echo "   docker compose -f deploy/docker-compose.yml down"
 echo ""
 echo "🌐 Öffne die WebUI:"
 echo "   http://localhost:8501"

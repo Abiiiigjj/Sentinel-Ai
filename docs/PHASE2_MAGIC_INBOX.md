@@ -1,7 +1,7 @@
 # 📥 Phase 2: Magic Inbox – Implementierungsplan
 
-**Status:** ⏳ Ausstehend  
-**Priorität:** Hoch – Game Changer für Benutzerfreundlichkeit
+**Status:** ✅ Abgeschlossen  
+**Hinweis:** Implementiert in `src/watcher/watcher.py`. Dieser Plan ist historisch — Stand 2026-02-18.
 
 ---
 

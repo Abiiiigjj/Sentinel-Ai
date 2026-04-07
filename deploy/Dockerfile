@@ -20,9 +20,10 @@ WORKDIR /app
 
 # Copy requirements files
 COPY src/backend/requirements.txt /app/requirements-backend.txt
+COPY src/frontend/requirements.txt /app/requirements-frontend.txt
 
 # Install Python dependencies
-RUN pip install --no-cache-dir -r /app/requirements-backend.txt
+RUN pip install --no-cache-dir -r /app/requirements-backend.txt -r /app/requirements-frontend.txt
 
 # Install spaCy German model from local .whl (OFFLINE - kein Download!)
 COPY src/backend/models/de_core_news_lg-3.8.0-py3-none-any.whl /tmp/de_core_news_lg-3.8.0-py3-none-any.whl

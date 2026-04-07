@@ -3,6 +3,9 @@ import { Navbar } from './components/Navbar';
 import { Hero } from './components/Hero';
 import { DemoChat } from './components/DemoChat';
 import { RoiCalculator } from './components/RoiCalculator';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Impressum } from './components/Impressum';
+import { Datenschutz } from './components/Datenschutz';
 
 function App() {
   const [activeTab, setActiveTab] = useState('home');
@@ -47,17 +50,23 @@ function App() {
           </>
         )}
         
-        {activeTab === 'demo' && <DemoChat />}
+        {activeTab === 'demo' && (
+          <ErrorBoundary>
+            <DemoChat />
+          </ErrorBoundary>
+        )}
         
         {activeTab === 'roi' && <RoiCalculator />}
+        {activeTab === 'impressum' && <Impressum />}
+        {activeTab === 'datenschutz' && <Datenschutz />}
       </main>
 
       <footer className="border-t border-white/10 py-12 bg-black mt-12">
         <div className="max-w-7xl mx-auto px-4 flex flex-col md:flex-row justify-between items-center text-gray-500 text-sm">
             <p>© 2024 Sentinell.ai - Sovereign Intelligence Solutions.</p>
             <div className="flex gap-6 mt-4 md:mt-0">
-                <a href="#" className="hover:text-white">Privacy Policy</a>
-                <a href="#" className="hover:text-white">Terms of Service</a>
+                <button onClick={() => setActiveTab('impressum')} className="hover:text-white">Impressum</button>
+                <button onClick={() => setActiveTab('datenschutz')} className="hover:text-white">Datenschutz</button>
                 <a href="#" className="hover:text-white">Contact Sales</a>
             </div>
         </div>

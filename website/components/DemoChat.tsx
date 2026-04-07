@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Send, Terminal, Cpu, Shield, AlertTriangle } from 'lucide-react';
-import { streamLocalSimulation, analyzeCompliance } from '../services/geminiService';
+import { streamLocalSimulation, analyzeCompliance } from '../services/localBackendService';
 import { ChatMessage } from '../types';
 
 export const DemoChat: React.FC = () => {

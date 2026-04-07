@@ -2,9 +2,8 @@
 Document Service - Document Processing Pipeline
 Handles document upload, parsing, chunking, PII detection, and vector storage
 """
-import hashlib
-import logging
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -27,6 +26,29 @@ try:
 except ImportError:
     DOCX_AVAILABLE = False
     logger.warning("python-docx not available. DOCX processing disabled.")
+
+
+_PII_LABELS: dict[str, str] = {
+    "PER": "Person(en)",
+    "LOC": "Ort(e)",
+    "ORG": "Organisation(en)",
+    "iban": "IBAN(s)",
+    "email": "E-Mail-Adresse(n)",
+    "phone_de": "Telefonnummer(n)",
+    "date_de": "Datum/Daten",
+    "plz_de": "Postleitzahl(en)",
+    "tax_id": "Steuer-ID(s)",
+    "account_de": "Kontonummer(n)",
+}
+
+
+def _format_pii_summary(distribution: dict) -> str:
+    """Convert raw PII type distribution to human-readable German summary."""
+    parts = []
+    for key, count in sorted(distribution.items(), key=lambda x: -x[1]):
+        label = _PII_LABELS.get(key, key)
+        parts.append(f"{count} {label}")
+    return "Gefunden: " + ", ".join(parts) if parts else "Keine PII"
 
 
 class DocumentService:
@@ -57,29 +79,7 @@ class DocumentService:
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
 
-        # Legacy JSON metadata (kept for migration, DB is primary source)
-        self.metadata_file = self.documents_dir / "documents.json"
-        self.documents_metadata = self._load_metadata()
-
-        logger.info(f"Document service initialized. {len(self.documents_metadata)} documents indexed.")
-    
-    def _load_metadata(self) -> dict:
-        """Load document metadata from file."""
-        if self.metadata_file.exists():
-            try:
-                with open(self.metadata_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception as e:
-                logger.error(f"Error loading metadata: {e}")
-        return {}
-    
-    def _save_metadata(self):
-        """Save document metadata to file."""
-        try:
-            with open(self.metadata_file, "w", encoding="utf-8") as f:
-                json.dump(self.documents_metadata, f, ensure_ascii=False, indent=2, default=str)
-        except Exception as e:
-            logger.error(f"Error saving metadata: {e}")
+        logger.info("Document service initialized.")
     
     async def process_document(
         self,
@@ -137,7 +137,7 @@ class DocumentService:
         if pii_detected:
             pii_results = self.pii_service.detect_in_chunks(chunks)
             pii_stats = self.pii_service.get_pii_stats(pii_results)
-            pii_summary = f"Gefunden: {json.dumps(pii_stats['type_distribution'], ensure_ascii=False)}"
+            pii_summary = _format_pii_summary(pii_stats.get("type_distribution", {}))
             logger.info(f"PII detected in {filename}: {pii_summary}")
         
         # 4. Generate embeddings for masked chunks
@@ -165,24 +165,7 @@ class DocumentService:
             ids=chunk_ids
         )
         
-        # 6. Save document metadata (DB is primary, JSON is legacy backup)
-        doc_metadata = {
-            "id": document_id,
-            "filename": filename,
-            "file_type": file_type,
-            "uploaded_at": datetime.utcnow().isoformat(),
-            "chunk_count": len(chunks),
-            "character_count": len(text),
-            "pii_detected": pii_detected,
-            "pii_summary": pii_summary,
-            "ocr_used": ocr_used,
-            "ocr_confidence": ocr_confidence,
-            "user_id": user_id
-        }
-        self.documents_metadata[document_id] = doc_metadata
-        self._save_metadata()
-
-        # Write to SQLite database (single source of truth)
+        # 6. Save to SQLite (single source of truth)
         if self.database_service:
             self.database_service.add_document(
                 doc_id=document_id,
@@ -363,68 +346,61 @@ class DocumentService:
         return chunks
     
     async def list_documents(self) -> list[dict]:
-        """List all processed documents."""
+        """List all processed documents from SQLite."""
+        if not self.database_service:
+            return []
+        rows = self.database_service.get_all_documents(limit=500)
         return [
             {
-                "id": doc_id,
-                "filename": meta["filename"],
-                "uploaded_at": datetime.fromisoformat(meta["uploaded_at"]),
-                "chunk_count": meta["chunk_count"],
-                "pii_detected": meta["pii_detected"],
-                "pii_summary": meta.get("pii_summary")
+                "id": row["id"],
+                "filename": row["filename"],
+                "uploaded_at": datetime.fromisoformat(row["uploaded_at"]),
+                "chunk_count": row.get("chunk_count", 0),
+                "pii_detected": bool(row.get("pii_detected", False)),
+                "pii_summary": row.get("pii_summary"),
+                "ocr_used": False,
+                "ocr_confidence": None,
             }
-            for doc_id, meta in self.documents_metadata.items()
+            for row in rows
         ]
-    
+
     async def get_document(self, document_id: str) -> Optional[dict]:
-        """Get document metadata by ID."""
-        return self.documents_metadata.get(document_id)
+        """Get document metadata by ID from SQLite."""
+        if not self.database_service:
+            return None
+        return self.database_service.get_document(document_id)
     
     async def delete_document(self, document_id: str) -> bool:
         """
-        DSGVO-compliant complete deletion of a document.
-        Removes data from: VectorStore (ChromaDB) + JSON metadata + SQLite DB.
+        DSGVO-compliant complete deletion of a document (Art. 17 DSGVO).
+        Removes data from: VectorStore (ChromaDB) + SQLite DB.
         """
-        # Check if document exists in either data source
-        in_json = document_id in self.documents_metadata
-        in_db = False
-        if self.database_service:
-            in_db = self.database_service.get_document(document_id) is not None
+        if not self.database_service:
+            return False
 
-        if not in_json and not in_db:
+        if self.database_service.get_document(document_id) is None:
             return False
 
         # 1. Delete from vector store (embeddings + chunks)
         await self.vector_store.delete_by_document_id(document_id)
 
-        # 2. Delete from JSON metadata (legacy)
-        if in_json:
-            del self.documents_metadata[document_id]
-            self._save_metadata()
-
-        # 3. Delete from SQLite database (primary)
-        if in_db and self.database_service:
-            self.database_service.delete_document_complete(document_id)
+        # 2. Delete from SQLite (logs deletion in audit_log)
+        self.database_service.delete_document_complete(document_id)
 
         logger.info(f"DSGVO deletion complete for document: {document_id}")
         return True
     
     async def get_stats(self) -> dict:
-        """Get document statistics."""
-        total_documents = len(self.documents_metadata)
-        total_chunks = sum(
-            meta.get("chunk_count", 0) 
-            for meta in self.documents_metadata.values()
-        )
-        pii_documents = sum(
-            1 for meta in self.documents_metadata.values() 
-            if meta.get("pii_detected", False)
-        )
-        
+        """Get document statistics from SQLite."""
+        if not self.database_service:
+            return {"total_documents": 0, "total_chunks": 0, "pii_documents": 0}
+        stats = self.database_service.get_statistics()
+        rows = self.database_service.get_all_documents(limit=10000)
+        total_chunks = sum(r.get("chunk_count", 0) for r in rows)
         return {
-            "total_documents": total_documents,
+            "total_documents": stats.get("total_documents", 0),
             "total_chunks": total_chunks,
-            "pii_documents": pii_documents
+            "pii_documents": stats.get("pii_documents", 0),
         }
     
     async def search_documents(self, query: str, k: int = 5) -> list[dict]:

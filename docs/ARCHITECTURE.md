@@ -1,75 +1,142 @@
-# 🏗️ SentinelAI Box – Architektur
+# SentinelAI Box — Technische Architektur
+
+*Stand: April 2026*
 
 ---
 
 ## System-Übersicht
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                     HOST MACHINE                         │
-│                                                          │
-│  ┌──────────────────────────────────────────────────┐   │
-│  │              sentinel-bridge (Docker)             │   │
-│  │                                                   │   │
-│  │  ┌─────────────────┐                             │   │
-│  │  │   Frontend      │                             │   │
-│  │  │   Streamlit     │◄── Port 8501 (extern)       │   │
-│  │  │   :8501         │                             │   │
-│  │  └────────┬────────┘                             │   │
-│  │           │ http://localhost:8000                 │   │
-│  └───────────┼───────────────────────────────────────┘  │
-│              │                                           │
-│  ┌───────────▼───────────────────────────────────────┐  │
-│  │   Backend (host network mode)                     │  │
-│  │   FastAPI :8000                                   │  │
-│  │                                                   │  │
-│  │   ┌──────────┐ ┌──────────┐ ┌──────────────────┐ │  │
-│  │   │ PII      │ │ Vector   │ │ LLM Service      │ │  │
-│  │   │ Service  │ │ Store    │ │ (Ollama Client)  │ │  │
-│  │   │ (spaCy)  │ │ (Chroma) │ │                  │ │  │
-│  │   └──────────┘ └──────────┘ └────────┬─────────┘ │  │
-│  └─────────────────────────────────────┼─────────────┘  │
-│                                        │                 │
-│  ┌─────────────────────────────────────▼─────────────┐  │
-│  │   Ollama Service (localhost:11434)                 │  │
-│  │   - mistral-nemo:12B (Analyse)                    │  │
-│  │   - nomic-embed-text (Embeddings)                 │  │
-│  └───────────────────────────────────────────────────┘  │
-│                                                          │
-│  📁 /data          📁 /logs                             │
-│     sentinel.db       app.log                           │
-│     vectorstore/      audit/                            │
-│     audit/                                              │
-└─────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────┐
+│                        HOST MACHINE                          │
+│                                                              │
+│  Browser → http://localhost:8501                             │
+│                  │                                           │
+│  ┌───────────────▼──────────────────────────────────────┐   │
+│  │  sentinelai-frontend  (Docker, network_mode: host)   │   │
+│  │  Streamlit :8501                                     │   │
+│  │  RAM-Limit: 512 MB                                   │   │
+│  └───────────────┬──────────────────────────────────────┘   │
+│                  │ REST API http://127.0.0.1:8000             │
+│  ┌───────────────▼──────────────────────────────────────┐   │
+│  │  sentinelai-backend   (Docker, network_mode: host)   │   │
+│  │  FastAPI :8000 (nur localhost, nicht im Netzwerk)    │   │
+│  │  RAM-Limit: 2 GB                                     │   │
+│  │                                                      │   │
+│  │  Services: PII · OCR · LLM · VectorStore · Audit    │   │
+│  │  Datenbank: SQLite (data/sentinel.db)                │   │
+│  └───────────────┬──────────────────────────────────────┘   │
+│                  │ http://127.0.0.1:11434                    │
+│  ┌───────────────▼──────────────────────────────────────┐   │
+│  │  Ollama  (Host-Prozess, kein Container)              │   │
+│  │  mistral-nemo:12B  (Analyse, ~9 GB RAM)              │   │
+│  │  nomic-embed-text  (Embeddings, 274 MB)              │   │
+│  └──────────────────────────────────────────────────────┘   │
+│                                                              │
+│  ┌───────────────────────────────────────────────────────┐  │
+│  │  sentinelai-watcher  (Docker, network_mode: host)    │  │
+│  │  Watchdog auf /app/data/inbox                        │  │
+│  │  RAM-Limit: 256 MB                                   │  │
+│  │  Start: erst nach Backend-Healthcheck                │  │
+│  └───────────────────────────────────────────────────────┘  │
+│                                                              │
+│  📁 data/           📁 logs/                                │
+│     sentinel.db        app.log                              │
+│     vectorstore/        backup.log                          │
+│     inbox/                                                   │
+│     processed/                                               │
+│     error/                                                   │
+└─────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Komponenten
+## RAM-Budget (harte Grenze: 16 GB)
 
-### Frontend (`src/frontend/app.py`)
-- **Framework:** Streamlit
-- **Port:** 8501 (extern erreichbar)
-- **Netzwerk:** `sentinel-bridge` (isoliert)
-- **Kommunikation:** REST API → Backend via `http://localhost:8000`
+```
+Ollama NeMo 12B q4_K_M   ~9.0 GB   reserviert, nicht verhandelbar
+Backend (Limit: 2 GB)    ~2.0 GB
+Frontend (Limit: 512 MB) ~0.5 GB
+Watcher (Limit: 256 MB)  ~0.3 GB
+OS + Puffer              ~4.2 GB   OCR: max ~25 MB/Seite (seitenweise)
+```
 
-### Backend (`src/backend/main.py`)
-- **Framework:** FastAPI + Uvicorn
-- **Port:** 8000 (nur localhost)
-- **Netzwerk:** `host` (für Ollama-Zugriff)
-- **Datenbank:** SQLite (`data/sentinel.db`)
+---
 
-### Services (Backend)
+## Backend-Services
 
 | Service | Datei | Funktion |
-|---------|-------|----------|
-| `LLMService` | `services/llm_service.py` | Ollama-Integration, Chat, Embeddings |
-| `PIIService` | `services/pii_service.py` | PII-Erkennung mit spaCy (`de_core_news_lg`) |
-| `DocumentService` | `services/document_service.py` | Upload, Verarbeitung, Suche |
-| `VectorStore` | `services/vector_store.py` | ChromaDB für semantische Suche |
-| `AuditService` | `services/audit_service.py` | DSGVO-Audit-Log |
-| `DatabaseService` | `services/database_service.py` | SQLite CRUD |
-| `NLPAnalysisService` | `services/nlp_analysis_service.py` | Textanalyse |
+|---|---|---|
+| `DocumentService` | `services/document_service.py` | Upload-Pipeline, OCR-Fallback, PII, Chunking |
+| `LLMService` | `services/llm_service.py` | Ollama-Client, Chat-Stream, Embeddings |
+| `PIIService` | `services/pii_service.py` | spaCy de_core_news_lg, Maskierung |
+| `OCRService` | `services/ocr_service.py` | Tesseract 5.5, seitenweise, deu+eng |
+| `VectorStoreService` | `services/vector_store.py` | ChromaDB, semantische Suche |
+| `DatabaseService` | `services/database_service.py` | SQLite, Triggers, Audit-Immutabilität |
+| `AuditService` | `services/audit_service.py` | Append-only DSGVO-Protokoll |
+| `NLPAnalysisService` | `services/nlp_analysis_service.py` | Textanalyse, Klassifikation |
+
+---
+
+## Datenfluss — Dokument-Upload
+
+```
+POST /documents/upload
+        │
+        ▼ (sofort)
+   202 Accepted + job_id        ← Queue-basiert, kein Blockieren
+        │
+        ▼ (Worker, sequentiell)
+   Magic-Byte-Validierung       ← Dateiformat prüfen
+        │
+        ▼
+   Text-Extraktion
+   ├── PDF mit Text → pypdf
+   ├── PDF gescannt → pdf2image → Tesseract OCR (seitenweise)
+   ├── Bild (PNG/JPG) → Tesseract OCR
+   └── DOCX → python-docx
+        │
+        ▼
+   PII-Erkennung (spaCy)
+   ├── Entitäten: PER, LOC, ORG
+   └── Muster: IBAN, Telefon, PLZ, E-Mail, Steuer-ID
+        │
+        ▼
+   Text-Maskierung + Chunking
+        │
+        ▼
+   Embeddings (nomic-embed-text via Ollama)
+        │
+        ▼
+   ChromaDB (Vektordatenbank)   ← durchsuchbar
+        │
+        ▼
+   SQLite (Metadaten)           ← Audit-Log-Trigger aktiv
+        │
+        ▼
+   GET /documents/jobs/{id}     ← Polling: queued → processing → done/error
+```
+
+---
+
+## API-Endpunkte (wichtigste)
+
+| Methode | Endpunkt | Funktion |
+|---|---|---|
+| GET | `/health` | System-Status, Disk, Ollama |
+| POST | `/documents/upload` | Upload → 202 + job_id |
+| GET | `/documents/jobs/{id}` | Job-Status polling |
+| GET | `/documents/list` | Dokumente (mit Filter + Limit) |
+| GET | `/documents/{id}` | Einzeldokument |
+| PATCH | `/documents/{id}/status` | Status ändern |
+| DELETE | `/documents/{id}` | DSGVO-Löschung |
+| POST | `/api/search/quality` | Semantische Suche |
+| POST | `/chat` | LLM Chat-Stream |
+| GET | `/compliance/user-data/{user_id}/export` | DSGVO Art. 15 Auskunft |
+| GET | `/compliance/export/download/{user_id}` | DSGVO Art. 20 ZIP-Export |
+| DELETE | `/compliance/user-data/{user_id}` | DSGVO Art. 17 Löschung |
+| GET | `/compliance/retention-overdue` | Aufbewahrungsfristen-Reporting |
+| GET | `/documents/stats` | Statistiken Dashboard |
 
 ---
 
@@ -77,64 +144,44 @@
 
 ```
 data/
-├── sentinel.db          # SQLite Hauptdatenbank
-├── vectorstore/         # ChromaDB Vektordaten
+├── sentinel.db          SQLite — Dokumente, Status, Audit-Log
+├── vectorstore/         ChromaDB — Embeddings für Suche
 │   └── chroma.sqlite3
-└── audit/               # DSGVO Audit-Logs
-    └── audit_YYYY-MM.jsonl
+├── inbox/               Watcher-Eingang
+├── processed/           Erfolgreich verarbeitete Dokumente
+└── error/               Fehlgeschlagene Uploads (mit .log)
 ```
 
-**Wichtig:** Das `data/` Verzeichnis ist als Docker Volume gemountet → Daten überleben Container-Neustarts.
+**Wichtig:** `data/` ist als Docker-Volume gemountet — überlebt Container-Neustarts und Rebuilds.
 
 ---
 
-## API Endpunkte
+## Sicherheitsarchitektur
 
-| Methode | Endpunkt | Funktion |
-|---------|----------|----------|
-| GET | `/health` | System-Status inkl. Ollama |
-| POST | `/documents/upload` | Dokument hochladen |
-| GET | `/documents` | Alle Dokumente auflisten |
-| GET | `/documents/{id}` | Einzelnes Dokument |
-| DELETE | `/documents/{id}` | Dokument löschen |
-| POST | `/chat` | LLM Chat |
-| POST | `/search` | Semantische Suche |
-| GET | `/audit` | Audit-Log abrufen |
-
----
-
-## Docker-Konfiguration
-
-```yaml
-# deploy/docker-compose.yml (aktueller Stand)
-
-backend:
-  network_mode: "host"          # Für Ollama localhost:11434
-  environment:
-    - OLLAMA_HOST=http://localhost:11434
-
-frontend:
-  networks: [sentinel-bridge]   # Isoliert
-  ports: ["8501:8501"]
-  environment:
-    - API_BASE=http://localhost:8000
-```
+| Maßnahme | Wo |
+|---|---|
+| Backend nur auf localhost | `uvicorn --host 127.0.0.1` |
+| Passwort-Login | `APP_PASSWORD` in `.env`, Session-State |
+| Magic-Byte-Validierung | `main.py` Upload-Endpoint |
+| Parametrisierte SQL-Queries | `database_service.py` überall |
+| Audit-Log Immutabilität | SQLite-Trigger `audit_log_no_update`, `audit_log_no_delete` |
+| Rate-Limiting | In-Memory, per IP, alle Endpoints |
+| Security Headers | FastAPI Middleware |
+| Kein PII in Logs | Alle Logger geprüft |
 
 ---
 
 ## Technologie-Stack
 
-| Bereich | Technologie | Version |
-|---------|-------------|---------|
-| Backend | FastAPI | ~0.100 |
-| Frontend | Streamlit | ~1.28 |
-| LLM | Ollama + Mistral-NeMo 12B | latest |
-| Embeddings | nomic-embed-text | latest |
-| Vektordatenbank | ChromaDB | ~0.4 |
-| Datenbank | SQLite | 3.x |
-| NLP/PII | spaCy | ~3.7 |
-| Container | Docker + Docker Compose | 3.8 |
-
----
-
-*Zuletzt aktualisiert: 2026-02-18*
+| Bereich | Technologie |
+|---|---|
+| Backend | FastAPI + Uvicorn (Python 3.11) |
+| Frontend | Streamlit (Python 3.11) |
+| Watcher | Watchdog (Python 3.11) |
+| LLM | Ollama + mistral-nemo:12b-instruct-2407-q4_K_M |
+| Embeddings | nomic-embed-text via Ollama |
+| Vektordatenbank | ChromaDB |
+| Datenbank | SQLite 3 |
+| NLP/PII | spaCy de_core_news_lg |
+| OCR | Tesseract 5.5 + pytesseract + pdf2image |
+| Container | Docker Compose v2 |

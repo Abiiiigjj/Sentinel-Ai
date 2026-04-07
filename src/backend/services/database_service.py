@@ -66,7 +66,7 @@ class DatabaseService:
             try:
                 cursor.execute("ALTER TABLE documents ADD COLUMN user_id TEXT DEFAULT 'default'")
                 logger.info("Migration: user_id-Spalte zu documents hinzugefuegt")
-            except Exception:
+            except sqlite3.OperationalError:
                 pass  # Spalte existiert bereits — keine Aktion noetig
             
             # Audit log table (append-only, no deletes allowed)
@@ -96,10 +96,26 @@ class DatabaseService:
                 ON audit_log(timestamp DESC)
             """)
             cursor.execute("""
-                CREATE INDEX IF NOT EXISTS idx_audit_document 
+                CREATE INDEX IF NOT EXISTS idx_audit_document
                 ON audit_log(document_id)
             """)
-            
+
+            # Immutability triggers — audit_log is append-only at DB level
+            cursor.execute("""
+                CREATE TRIGGER IF NOT EXISTS audit_log_no_update
+                BEFORE UPDATE ON audit_log
+                BEGIN
+                    SELECT RAISE(ABORT, 'audit_log is append-only: UPDATE not permitted');
+                END
+            """)
+            cursor.execute("""
+                CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
+                BEFORE DELETE ON audit_log
+                BEGIN
+                    SELECT RAISE(ABORT, 'audit_log is append-only: DELETE not permitted');
+                END
+            """)
+
             logger.info("Database schema initialized")
     
     # ========== DOCUMENTS CRUD ==========
@@ -151,23 +167,25 @@ class DatabaseService:
         self,
         status: Optional[str] = None,
         archived: bool = False,
-        limit: int = 100
+        limit: int = 100,
+        offset: int = 0,
     ) -> List[Dict[str, Any]]:
-        """Get all documents with optional filters."""
+        """Get documents with optional filters, limit and offset for pagination."""
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
-                
+
                 query = "SELECT * FROM documents WHERE archived = ?"
                 params: List[Any] = [archived]
-                
+
                 if status:
                     query += " AND status = ?"
                     params.append(status)
-                
-                query += " ORDER BY uploaded_at DESC LIMIT ?"
+
+                query += " ORDER BY uploaded_at DESC LIMIT ? OFFSET ?"
                 params.append(limit)
-                
+                params.append(offset)
+
                 cursor.execute(query, params)
                 return [dict(row) for row in cursor.fetchall()]
         except Exception as e:

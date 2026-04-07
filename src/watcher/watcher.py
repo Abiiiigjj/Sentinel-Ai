@@ -13,6 +13,7 @@ import time
 import shutil
 import logging
 import traceback
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -135,7 +136,7 @@ class InboxHandler(FileSystemEventHandler):
             return
 
         logger.info(f"📄 Neue Datei erkannt: {filepath.name}")
-        self._process_file(filepath)
+        threading.Thread(target=self._process_file, args=(filepath,), daemon=True).start()
 
     def _process_file(self, filepath: Path) -> None:
         """Upload the file to the backend API and move it accordingly."""
@@ -158,7 +159,7 @@ class InboxHandler(FileSystemEventHandler):
                 )
 
             # --- Step 3: Handle response ---
-            if response.status_code == 200:
+            if response.is_success:
                 # Success → move to processed/
                 dest = self.processed_dir / filename
                 # Handle duplicate filenames
@@ -209,6 +210,32 @@ class InboxHandler(FileSystemEventHandler):
             logger.error(f"❌ Konnte Datei nicht nach error/ verschieben: {exc}")
 
 # ---------------------------------------------------------------------------
+# Startup scan
+# ---------------------------------------------------------------------------
+
+def _startup_scan(handler: InboxHandler) -> None:
+    """
+    Process files already present in the inbox at startup.
+    Handles the case where files were dropped while the watcher was offline.
+    """
+    inbox = Path(WATCH_DIR)
+    existing = [
+        p for p in inbox.iterdir()
+        if p.is_file()
+        and not p.name.startswith(".")
+        and not p.name.startswith("~")
+        and p.suffix.lower() in SUPPORTED_FORMATS
+    ]
+    if not existing:
+        return
+
+    logger.info(f"🔍 Startup-Scan: {len(existing)} Datei(en) im Inbox gefunden")
+    for filepath in existing:
+        logger.info(f"  → {filepath.name}")
+        handler._process_file(filepath)
+
+
+# ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
@@ -224,9 +251,13 @@ def main():
     logger.info(f"   Stabilität: {STABILITY_SECONDS}s")
     logger.info("=" * 60)
 
+    handler = InboxHandler()
     observer = Observer()
-    observer.schedule(InboxHandler(), WATCH_DIR, recursive=False)
+    observer.schedule(handler, WATCH_DIR, recursive=False)
     observer.start()
+
+    # Process files that arrived while the watcher was down
+    _startup_scan(handler)
 
     try:
         while True:

@@ -1,21 +1,16 @@
-# ⚙️ SentinelAI Box – Betriebshandbuch
+# SentinelAI Box — Betriebshandbuch
+
+*Stand: April 2026*
 
 ---
 
 ## Schnellstart
 
 ```bash
-# 1. Ollama starten
-sudo systemctl start ollama
+# System starten (empfohlen)
+./start_box.sh
 
-# 2. Container starten
-cd /home/ahmet/Downloads/SentinelAi
-docker-compose -f deploy/docker-compose.yml up -d
-
-# 3. Status prüfen
-curl -s http://localhost:8000/health
-
-# 4. WebUI öffnen → http://localhost:8501
+# Browser öffnet sich automatisch → http://localhost:8501
 ```
 
 ---
@@ -25,14 +20,15 @@ curl -s http://localhost:8000/health
 ### Starten
 
 ```bash
-sudo systemctl start ollama
-docker-compose -f deploy/docker-compose.yml up -d
+./start_box.sh
 ```
+
+Das Skript startet Ollama (falls nicht aktiv), baut die Container (falls nötig) und wartet bis Backend und Frontend bereit sind.
 
 ### Stoppen
 
 ```bash
-docker-compose -f deploy/docker-compose.yml down
+docker compose -f deploy/docker-compose.yml down
 sudo systemctl stop ollama
 ```
 
@@ -40,17 +36,17 @@ sudo systemctl stop ollama
 
 ```bash
 # Container-Status
-docker ps
+docker compose -f deploy/docker-compose.yml ps
 
-# Health-Check
+# Health-Check (mit Disk-Info)
 curl -s http://localhost:8000/health | python3 -m json.tool
 
 # Ollama-Status
 systemctl status ollama
 
-# Logs anschauen
-docker-compose -f deploy/docker-compose.yml logs -f backend
-docker-compose -f deploy/docker-compose.yml logs -f frontend
+# Logs live
+docker compose -f deploy/docker-compose.yml logs -f backend
+docker compose -f deploy/docker-compose.yml logs -f frontend
 ```
 
 ---
@@ -58,31 +54,23 @@ docker-compose -f deploy/docker-compose.yml logs -f frontend
 ## Ollama
 
 ```bash
-# Starten
+# Starten / Stoppen
 sudo systemctl start ollama
-
-# Stoppen
 sudo systemctl stop ollama
 
-# Autostart aktivieren (optional)
-sudo systemctl enable ollama
-
-# Verfügbare Modelle
+# Installierte Modelle anzeigen
 ollama list
 
-# Modell testen
-ollama run mistral-nemo "Hallo, wie geht es dir?"
-
-# Neues Modell laden
-ollama pull mistral-nemo
+# Benötigte Modelle
+ollama pull mistral-nemo           # Haupt-LLM (~7 GB)
+ollama pull nomic-embed-text       # Embeddings (274 MB)
 ```
 
 **Installierte Modelle:**
 
 | Modell | Größe | Verwendung |
-|--------|-------|------------|
+|---|---|---|
 | `mistral-nemo:latest` | 7.1 GB | Dokumentanalyse, Chat |
-| `mistral:latest` | 4.4 GB | Fallback |
 | `nomic-embed-text:latest` | 274 MB | Semantische Suche |
 
 ---
@@ -90,21 +78,36 @@ ollama pull mistral-nemo
 ## Container-Management
 
 ```bash
-# Container neu bauen (nach Code-Änderungen)
-docker-compose -f deploy/docker-compose.yml down
-docker-compose -f deploy/docker-compose.yml build --no-cache
-docker-compose -f deploy/docker-compose.yml up -d
+# Nach Code-Änderungen neu bauen
+docker compose -f deploy/docker-compose.yml up -d --build
 
-# Nur Backend neu starten
-docker-compose -f deploy/docker-compose.yml restart backend
+# Einzelnen Service neu starten
+docker compose -f deploy/docker-compose.yml restart backend
+docker compose -f deploy/docker-compose.yml restart frontend
 
-# In Container einloggen
+# In Container einloggen (Debugging)
 docker exec -it sentinelai-backend bash
 docker exec -it sentinelai-frontend bash
 
-# Netzwerk prüfen
-docker network inspect deploy_sentinel-bridge
+# Alle Container stoppen und entfernen
+docker compose -f deploy/docker-compose.yml down
 ```
+
+---
+
+## Backup
+
+```bash
+# Manuelles Backup (GPG-verschlüsselt)
+./scripts/backup.sh
+
+# Backup-Log anzeigen
+tail -f logs/backup.log
+```
+
+Das automatische Backup läuft täglich um 02:00 Uhr (eingerichtet durch `install.sh`).
+
+Backup-Inhalt: `data/sentinel.db` + `data/vectorstore/` — alles was zum Wiederherstellen nötig ist.
 
 ---
 
@@ -116,102 +119,81 @@ docker network inspect deploy_sentinel-bridge
 # 1. Ollama läuft?
 systemctl status ollama
 
-# 2. Ollama starten
+# 2. Starten
 sudo systemctl start ollama
 
-# 3. Ollama erreichbar?
+# 3. Erreichbar?
 curl http://localhost:11434/api/tags
 
 # 4. Backend neu starten
-docker-compose -f deploy/docker-compose.yml restart backend
-
-# 5. Health prüfen
-curl http://localhost:8000/health
+docker compose -f deploy/docker-compose.yml restart backend
 ```
 
 ### Problem: Frontend nicht erreichbar (Port 8501)
 
 ```bash
-# Container läuft?
-docker ps | grep frontend
+# Container-Status
+docker compose -f deploy/docker-compose.yml ps
 
-# Container-Logs
-docker-compose -f deploy/docker-compose.yml logs frontend
+# Logs
+docker compose -f deploy/docker-compose.yml logs frontend
 
 # Port belegt?
 ss -tlnp | grep 8501
 ```
 
-### Problem: Backend nicht erreichbar
+### Problem: Upload schlägt fehl / Job bleibt auf "queued"
 
 ```bash
-# Backend läuft?
-docker ps | grep backend
+# Backend-Logs auf Fehler prüfen
+docker compose -f deploy/docker-compose.yml logs backend --tail=50
 
-# Backend-Logs
-docker-compose -f deploy/docker-compose.yml logs backend
-
-# Health direkt testen
-curl http://localhost:8000/health
+# Häufige Ursache: nomic-embed-text Modell fehlt
+ollama list | grep nomic
+# Falls nicht vorhanden:
+ollama pull nomic-embed-text
 ```
 
-### Problem: Container startet nicht
+### Problem: Speicherplatz voll
 
 ```bash
-# Alle Logs anschauen
-docker-compose -f deploy/docker-compose.yml logs
-
-# Container-Status
-docker-compose -f deploy/docker-compose.yml ps
-
-# Neu bauen
-docker-compose -f deploy/docker-compose.yml build
-```
-
-### Problem: Kein Speicherplatz
-
-```bash
-# Docker aufräumen
-docker system prune -f
-
-# Alte Images entfernen
-docker image prune -f
-
 # Speicherplatz prüfen
 df -h
+
+# Docker aufräumen (unbenutzte Images/Container)
+docker system prune -f
+
+# Alte Backups prüfen
+ls -lh ~/sentinelai-backups/
+```
+
+### Problem: Container startet nicht (RAM)
+
+```bash
+# RAM-Verbrauch prüfen
+free -h
+
+# Ollama RAM-Verbrauch
+ps aux | grep ollama
+
+# Ollama benutzt ~9 GB — wenn RAM voll, andere Prozesse beenden
 ```
 
 ---
 
-## Daten-Management
-
-### Backup
+## Datenbank direkt abfragen
 
 ```bash
-# Daten sichern
-cp -r /home/ahmet/Downloads/SentinelAi/data /home/ahmet/backup/sentinelai-$(date +%Y%m%d)
-```
+sqlite3 data/sentinel.db
 
-### Datenbank direkt öffnen
+# Alle Dokumente
+SELECT id, filename, status, uploaded_at FROM documents ORDER BY uploaded_at DESC LIMIT 20;
 
-```bash
-sqlite3 /home/ahmet/Downloads/SentinelAi/data/sentinel.db
+# Audit-Log (letzte 10 Einträge)
+SELECT action, details, timestamp FROM audit_log ORDER BY timestamp DESC LIMIT 10;
 
-# Alle Dokumente anzeigen
-.tables
-SELECT id, filename, status, created_at FROM documents;
+# Beenden
 .quit
-```
-
-### Logs
-
-```bash
-# Anwendungs-Logs
-tail -f /home/ahmet/Downloads/SentinelAi/logs/app.log
-
-# Audit-Logs (DSGVO)
-ls /home/ahmet/Downloads/SentinelAi/data/audit/
-cat /home/ahmet/Downloads/SentinelAi/data/audit/audit_$(date +%Y-%m).jsonl
 ```
 
 ---
@@ -219,23 +201,21 @@ cat /home/ahmet/Downloads/SentinelAi/data/audit/audit_$(date +%Y-%m).jsonl
 ## Netzwerk-Übersicht
 
 | Dienst | Adresse | Erreichbar von |
-|--------|---------|----------------|
-| Frontend (WebUI) | `http://localhost:8501` | Überall (Browser) |
+|---|---|---|
+| Frontend (WebUI) | `http://localhost:8501` | Lokal + Netzwerk |
 | Backend API | `http://localhost:8000` | Nur localhost |
 | Ollama | `http://localhost:11434` | Nur localhost |
-| Backend Health | `http://localhost:8000/health` | Nur localhost |
+
+**Wichtig:** Das Backend ist bewusst nur auf localhost gebunden. Direkter Zugriff von außen ist nicht möglich — nur über das Frontend.
 
 ---
 
-## System-Anforderungen
+## Systemanforderungen
 
-| Ressource | Minimum | Empfohlen |
-|-----------|---------|-----------|
-| RAM | 8 GB | 16 GB |
-| GPU VRAM | 6 GB | 12 GB (RTX 3060) |
-| Speicher | 20 GB | 50 GB |
-| CPU | 4 Kerne | 8 Kerne |
-
----
-
-*Zuletzt aktualisiert: 2026-02-18*
+| Ressource | Wert |
+|---|---|
+| RAM | 16 GB (Minimum, keine GPU nötig) |
+| CPU | x86_64, 4+ Kerne |
+| Speicher | 50 GB frei (Modelle ~8 GB, Daten variabel) |
+| OS | Ubuntu 22.04+ |
+| Docker | 24.0+ mit Compose v2 |

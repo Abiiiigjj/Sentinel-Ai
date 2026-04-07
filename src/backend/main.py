@@ -5,12 +5,14 @@ Main FastAPI Application
 import io
 import json
 import os
+import shutil
 import asyncio
 import logging
 import time
+import uuid
 import zipfile
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -33,6 +35,10 @@ from utils.config import settings
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# Safety cap for bulk document queries (DSGVO exports, retention checks).
+# Prevents OOM on 16 GB RAM. Realistic max for a single Steuerberater.
+_EXPORT_DOC_LIMIT = 5000
+
 # Global service instances
 llm_service: Optional[LLMService] = None
 document_service: Optional[DocumentService] = None
@@ -45,6 +51,11 @@ ocr_service: Optional[OCRService] = None
 
 # Ollama connection status
 ollama_connected: bool = False
+
+# Async document processing queue — single worker to respect 16 GB RAM budget
+_job_queue: asyncio.Queue = asyncio.Queue()
+_job_status: dict[str, dict] = {}  # job_id -> {status, filename, result?, error?}
+_worker_task: Optional[asyncio.Task] = None
 
 
 async def _wait_for_ollama(llm: LLMService, max_retries: int = 5) -> bool:
@@ -80,10 +91,42 @@ async def _wait_for_ollama(llm: LLMService, max_retries: int = 5) -> bool:
     return False
 
 
+async def _document_worker() -> None:
+    """
+    Processes documents from the queue one at a time.
+    Sequential processing is intentional — prevents RAM spikes on 16 GB hardware
+    when OCR + embeddings + NeMo 12B run concurrently.
+    """
+    logger.info("📋 Document worker started")
+    while True:
+        job_id, filename, content, file_ext = await _job_queue.get()
+        _job_status[job_id]["status"] = "processing"
+        logger.info(f"🔄 Job {job_id}: verarbeite '{filename}'")
+        try:
+            result = await document_service.process_document(
+                filename=filename, content=content, file_type=file_ext
+            )
+            await audit_service.log(
+                user_id="system",
+                action="document_upload",
+                details=f"Uploaded: {filename}, Chunks: {result['chunk_count']}, PII: {result['pii_detected']}"
+            )
+            _job_status[job_id].update({"status": "done", "result": result})
+            logger.info(f"✅ Job {job_id} abgeschlossen: {filename}")
+        except ValueError as e:
+            logger.warning(f"Job {job_id} fehlgeschlagen (ungültiges Dokument): {e}")
+            _job_status[job_id].update({"status": "error", "error": str(e)})
+        except Exception as e:
+            logger.error(f"Job {job_id} fehlgeschlagen (unerwartet): {e}")
+            _job_status[job_id].update({"status": "error", "error": "Interner Verarbeitungsfehler"})
+        finally:
+            _job_queue.task_done()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager - initialize and cleanup services."""
-    global llm_service, document_service, vector_store, pii_service, audit_service, nlp_service, database_service, ocr_service, ollama_connected
+    global llm_service, document_service, vector_store, pii_service, audit_service, nlp_service, database_service, ocr_service, ollama_connected, _worker_task
     
     logger.info("🚀 Initializing SentinelAI Backend...")
     
@@ -122,10 +165,19 @@ async def lifespan(app: FastAPI):
         logger.warning("⚠️ Backend startet im eingeschränkten Modus (ohne LLM)")
     
     logger.info("✅ SentinelAI Backend ready")
-    
+
+    # Start document processing worker
+    _worker_task = asyncio.create_task(_document_worker())
+
     yield
-    
+
     # Cleanup
+    if _worker_task:
+        _worker_task.cancel()
+        try:
+            await _worker_task
+        except asyncio.CancelledError:
+            pass
     await audit_service.log("system", "shutdown", "SentinelAI Backend stopping")
     logger.info("👋 SentinelAI Backend shutdown complete")
 
@@ -250,6 +302,13 @@ class DocumentResponse(BaseModel):
     ocr_confidence: Optional[float] = None
 
 
+class JobAcceptedResponse(BaseModel):
+    job_id: str
+    filename: str
+    status: str = "queued"
+    queue_position: int
+
+
 class ComplianceStats(BaseModel):
     total_documents: int
     total_chunks: int
@@ -264,6 +323,9 @@ class HealthResponse(BaseModel):
     model_loaded: bool
     vector_store_ready: bool
     timestamp: datetime
+    disk_free_gb: float
+    disk_total_gb: float
+    disk_used_percent: float
 
 
 # ============== ENDPOINTS ==============
@@ -272,13 +334,25 @@ class HealthResponse(BaseModel):
 async def health_check():
     """Health check endpoint for monitoring."""
     ollama_ok = await llm_service.health_check() if llm_service else False
-    
+
+    data_dir = settings.DATA_DIR if hasattr(settings, "DATA_DIR") else "/app/data"
+    try:
+        disk = shutil.disk_usage(data_dir)
+        disk_free_gb = round(disk.free / 1_073_741_824, 1)
+        disk_total_gb = round(disk.total / 1_073_741_824, 1)
+        disk_used_percent = round((disk.used / disk.total) * 100, 1)
+    except OSError:
+        disk_free_gb = disk_total_gb = disk_used_percent = 0.0
+
     return HealthResponse(
         status="healthy" if ollama_ok else "degraded",
         ollama_connected=ollama_ok,
         model_loaded=ollama_ok,
         vector_store_ready=vector_store is not None,
-        timestamp=datetime.utcnow()
+        timestamp=datetime.utcnow(),
+        disk_free_gb=disk_free_gb,
+        disk_total_gb=disk_total_gb,
+        disk_used_percent=disk_used_percent,
     )
 
 
@@ -417,13 +491,12 @@ MAGIC_BYTES = {
 }
 
 
-@app.post("/documents/upload", response_model=DocumentResponse)
+@app.post("/documents/upload", response_model=JobAcceptedResponse, status_code=202)
 async def upload_document(
     request: Request,
     file: UploadFile = File(...),
-    background_tasks: BackgroundTasks = None
 ):
-    """Upload and process a document."""
+    """Upload a document — returns 202 immediately, processing happens asynchronously."""
     # Rate-Limiting: max 10 Uploads / Minute
     client_ip = _get_client_ip(request)
     if not _check_rate_limit(client_ip, "upload"):
@@ -466,37 +539,29 @@ async def upload_document(
                 f"Bitte eine gueltige {file_ext}-Datei hochladen."
             )
     
-    try:
-        result = await document_service.process_document(
-            filename=file.filename,
-            content=content,
-            file_type=file_ext
-        )
-    except ValueError as e:
-        # Handle corrupt or unparseable files
-        logger.warning(f"Document processing failed for {file.filename}: {e}")
-        raise HTTPException(400, f"Dokumentverarbeitung fehlgeschlagen: {str(e)}")
-    except Exception as e:
-        # Unexpected errors
-        logger.error(f"Unexpected error processing {file.filename}: {e}")
-        raise HTTPException(500, "Interner Fehler bei der Dokumentverarbeitung")
-    
-    await audit_service.log(
-        user_id="system",
-        action="document_upload",
-        details=f"Uploaded: {file.filename}, Chunks: {result['chunk_count']}, PII: {result['pii_detected']}"
-    )
-    
-    return DocumentResponse(
-        id=result["id"],
+    # Enqueue for async processing
+    job_id = str(uuid.uuid4())
+    _job_status[job_id] = {"status": "queued", "filename": file.filename}
+    await _job_queue.put((job_id, file.filename, content, file_ext))
+
+    queue_position = _job_queue.qsize()
+    logger.info(f"📋 Job {job_id} eingereiht: '{file.filename}' (Position {queue_position})")
+
+    return JobAcceptedResponse(
+        job_id=job_id,
         filename=file.filename,
-        uploaded_at=datetime.utcnow(),
-        chunk_count=result["chunk_count"],
-        pii_detected=result["pii_detected"],
-        pii_summary=result.get("pii_summary"),
-        ocr_used=result.get("ocr_used", False),
-        ocr_confidence=result.get("ocr_confidence")
+        status="queued",
+        queue_position=queue_position,
     )
+
+
+@app.get("/documents/jobs/{job_id}")
+async def get_job_status(job_id: str):
+    """Poll the processing status of an uploaded document."""
+    job = _job_status.get(job_id)
+    if job is None:
+        raise HTTPException(404, f"Job '{job_id}' nicht gefunden")
+    return {"job_id": job_id, **job}
 
 
 @app.get("/documents", response_model=list[DocumentResponse])
@@ -566,7 +631,7 @@ async def delete_user_data(user_id: str):
     )
 
     # Find all documents belonging to this user
-    all_docs = database_service.get_all_documents(limit=10000)
+    all_docs = database_service.get_all_documents(limit=_EXPORT_DOC_LIMIT)
     # NOTE: Current schema does not track user_id in documents table.
     # For single-tenant (Steuerberater) this deletes all documents.
     # TODO: Add user_id column to documents table for multi-tenant support.
@@ -618,10 +683,10 @@ async def export_user_data_json(user_id: str, http_request: Request):
     )
 
     # Dokumente (aktuell single-tenant: alle Dokumente)
-    all_docs = database_service.get_all_documents(limit=10000)
+    all_docs = database_service.get_all_documents(limit=_EXPORT_DOC_LIMIT)
 
     # Audit-Log-Eintraege fuer diesen User
-    audit_entries = await audit_service.get_entries(limit=10000, user_id=user_id)
+    audit_entries = await audit_service.get_entries(limit=_EXPORT_DOC_LIMIT, user_id=user_id)
 
     export_data = {
         "export_type": "DSGVO Art. 15 Auskunft",
@@ -675,8 +740,8 @@ async def export_user_data_zip(user_id: str, http_request: Request):
         details=f"DSGVO Art. 20 Portabilitaets-Export fuer user_id: {user_id}"
     )
 
-    all_docs = database_service.get_all_documents(limit=10000)
-    audit_entries = await audit_service.get_entries(limit=10000, user_id=user_id)
+    all_docs = database_service.get_all_documents(limit=_EXPORT_DOC_LIMIT)
+    audit_entries = await audit_service.get_entries(limit=_EXPORT_DOC_LIMIT, user_id=user_id)
 
     # ZIP im Arbeitsspeicher erstellen — keine temporaeren Dateien auf Disk
     zip_buffer = io.BytesIO()
@@ -751,6 +816,44 @@ async def export_user_data_zip(user_id: str, http_request: Request):
             "Content-Disposition": f"attachment; filename=\"dsgvo-export-{user_id}.zip\""
         }
     )
+
+
+# ============== COMPLIANCE: AUFBEWAHRUNGSFRISTEN ==============
+
+@app.get("/compliance/retention-overdue")
+async def get_retention_overdue():
+    """
+    HGB §257 / AO §147: Dokumente melden deren Aufbewahrungsfrist abgelaufen ist.
+    Steuerberater: 10 Jahre (AO §147 Abs. 3).
+    Gibt nur eine Liste zurueck — kein automatisches Loeschen (erfordert explizite Freigabe).
+    """
+    if not database_service:
+        raise HTTPException(503, "Database service not available")
+
+    RETENTION_YEARS = 10
+    cutoff = datetime.utcnow() - timedelta(days=RETENTION_YEARS * 365)
+
+    all_docs = database_service.get_all_documents(limit=_EXPORT_DOC_LIMIT)
+    overdue = [
+        {
+            "id": d["id"],
+            "filename": d["filename"],
+            "uploaded_at": d["uploaded_at"],
+            "age_years": round(
+                (datetime.utcnow() - datetime.fromisoformat(d["uploaded_at"])).days / 365, 1
+            ),
+        }
+        for d in all_docs
+        if datetime.fromisoformat(d["uploaded_at"]) < cutoff
+    ]
+
+    return {
+        "retention_years": RETENTION_YEARS,
+        "legal_basis": "AO §147 Abs. 3 / HGB §257",
+        "cutoff_date": cutoff.isoformat(),
+        "overdue_count": len(overdue),
+        "documents": overdue,
+    }
 
 
 # ============== DOCUMENT MANAGEMENT ENDPOINTS (for Frontend) ==============

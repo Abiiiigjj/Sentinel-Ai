@@ -9,10 +9,10 @@
 | Phase | Name | Status | Priorität |
 |-------|------|--------|-----------|
 | 1 | 🏰 Fortress Mode | ✅ **ABGESCHLOSSEN** | Kritisch |
-| 2 | 📥 Magic Inbox | ⏳ Ausstehend | Hoch |
+| 2 | 📥 Magic Inbox | ✅ **ABGESCHLOSSEN** | Hoch |
 | 3 | 👁️ Real World Vision | ✅ **ABGESCHLOSSEN** | Hoch |
-| 4 | 🛡️ Compliance Shield | ⏳ Ausstehend | Gesetzlich erforderlich |
-| 5 | 🧹 Clean Slate | ⏳ Ausstehend | Deployment |
+| 4 | 🛡️ Compliance Shield | ✅ **ABGESCHLOSSEN** | Gesetzlich erforderlich |
+| 5 | 🧹 Clean Slate | ✅ **ABGESCHLOSSEN** | Deployment |
 
 ---
 
@@ -48,32 +48,17 @@
 
 ---
 
-## ⏳ Phase 2: Magic Inbox – AUSSTEHEND
+## ✅ Phase 2: Magic Inbox – ABGESCHLOSSEN
 
 **Ziel:** Ordner-Watcher für automatische Dokumentverarbeitung
 
-### Was zu tun ist
+### Was wurde gemacht
 
-- [ ] Neuen Docker-Service `watcher` erstellen
-- [ ] Python `watchdog` Library für Ordner-Monitoring
-- [ ] Automatischer Upload bei neuen Dateien in `/inbox`
-- [ ] Unterstützte Formate: PDF, DOCX, TXT, XLSX
-- [ ] Fehler-Handling & Logging
-- [ ] Verarbeiteter Ordner `/inbox/processed` für erledigte Dateien
-
-### Technische Details
-
-```yaml
-# docker-compose.yml Erweiterung
-watcher:
-  build: ...
-  volumes:
-    - ./inbox:/app/inbox
-    - ./data:/app/data
-  environment:
-    - WATCH_DIR=/app/inbox
-    - API_BASE=http://localhost:8000
-```
+- `src/watcher/watcher.py` — Watchdog-basierter Folder-Watcher
+- Startup-Scan: verarbeitet Dateien, die während Downtime ankamen
+- `response.is_success` statt `== 200` (deckt 201/202 ab)
+- Watcher `depends_on: backend: condition: service_healthy` in docker-compose
+- `network_mode: host`, unterstützte Formate: PDF, DOCX, TXT, XLSX, PNG, JPG
 
 ---
 
@@ -108,40 +93,44 @@ INFO:services.ocr_service:✅ OCR Service ready – Tesseract 5.5.0, Sprachen: d
 
 ---
 
-## ⏳ Phase 4: Compliance Shield – AUSSTEHEND
+## ✅ Phase 4: Compliance Shield – ABGESCHLOSSEN
 
 **Ziel:** DSGVO-konforme Löschung und unveränderliches Audit-Log
 
-### Was zu tun ist
+### Was wurde gemacht
 
-- [ ] **Physische Löschung:** Dateien wirklich löschen (nicht nur DB-Eintrag)
-- [ ] **Audit-Log Immutabilität:** Log-Einträge dürfen nicht geändert werden
-- [ ] **Lösch-Bestätigung:** Schriftliche Bestätigung nach Löschung generieren
-- [ ] **Datenschutz-Bericht:** Export aller gespeicherten Daten zu einer Person
-- [ ] **Aufbewahrungsfristen:** Automatische Löschung nach X Tagen
-- [ ] **Verschlüsselung:** Daten at-rest verschlüsseln
+- **Audit-Log Immutabilität:** SQLite-Trigger `audit_log_no_update` + `audit_log_no_delete`
+- **Physische Löschung:** nicht nötig — Rohdateien werden nie auf Disk gespeichert
+- **Art. 15 Auskunft:** `GET /compliance/user-data/{user_id}/export`
+- **Art. 20 Portabilität:** `GET /compliance/export/download/{user_id}` (ZIP)
+- **Art. 17 Löschung:** `DELETE /compliance/user-data/{user_id}`
+- **Aufbewahrungsfristen-Reporting:** `GET /compliance/retention-overdue` (HGB §257 / AO §147)
+- **JSON-Metadata eliminiert:** SQLite ist einzige Datenquelle
 
-### Betroffene Dateien
-
-- `src/backend/services/document_service.py` – Lösch-Logik
-- `src/backend/services/audit_service.py` – Immutabilität
-- `src/backend/main.py` – Neue DSGVO-Endpunkte
+### Offen (S-Next)
+- [ ] At-Rest-Verschlüsselung `/data` (LUKS oder SQLCipher) — DSGVO Art. 32
+- [ ] Automatische Löschung nach Aufbewahrungsfrist per Cron
+- [ ] EU AI Act Art. 11 — technische Dokumentation
 
 ---
 
-## ⏳ Phase 5: Clean Slate – AUSSTEHEND
+## ✅ Phase 5: Clean Slate – ABGESCHLOSSEN
 
-**Ziel:** Deployment-Vorbereitung und Stress-Tests
+**Ziel:** Deployment-Vorbereitung
 
-### Was zu tun ist
+### Was wurde gemacht
 
-- [ ] **Stress-Test:** 100 Dokumente gleichzeitig verarbeiten
-- [ ] **Memory-Profiling:** RAM-Verbrauch unter Last messen
-- [ ] **Backup-Strategie:** Automatisches Backup von `/data`
-- [ ] **Update-Mechanismus:** Wie wird die App aktualisiert?
-- [ ] **Monitoring:** Health-Dashboard für Betrieb
-- [ ] **Installer-Skript:** Ein-Klick-Installation für Kunden
-- [ ] **Dokumentation:** Benutzerhandbuch für Nicht-Techniker
+- **Worker-Queue:** `asyncio.Queue`, `POST /documents/upload` → 202 + job_id
+- **Job-Polling:** `GET /documents/jobs/{job_id}` (queued/processing/done/error)
+- **Ollama Autostart:** `systemctl start ollama` + 30s Wait-Loop in `start_box.sh`
+- **docker compose v2:** `docker-compose` → `docker compose` überall
+- **Backup-Strategie:** `scripts/backup.sh` (GPG AES-256, SHA-256, 30-Tage-Rotation)
+- **Backup-Cron:** täglich 02:00 via `scripts/install.sh` (idempotent)
+- **Install-Skript:** `scripts/install.sh` — Docker, Ollama, Modell, Verzeichnisse, .env
+
+### Offen (S-Next)
+- [ ] Stress-Test: 100 Dokumente, RAM-Peak messen
+- [ ] Benutzerhandbuch (max. 15 Seiten, Screenshots)
 
 ---
 
@@ -177,7 +166,7 @@ cd /home/ahmet/Downloads/SentinelAi
 sudo systemctl start ollama
 
 # Container starten
-docker-compose -f deploy/docker-compose.yml up -d
+docker compose -f deploy/docker-compose.yml up -d
 
 # Status prüfen
 docker ps

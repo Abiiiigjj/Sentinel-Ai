@@ -4,6 +4,8 @@ Tesseract-based OCR for scanned documents and images.
 Supports: scanned PDFs, PNG, JPG/JPEG, TIFF
 """
 import logging
+import os
+import tempfile
 from io import BytesIO
 from typing import Optional
 
@@ -19,7 +21,7 @@ except ImportError:
     logger.warning("pytesseract/Pillow not available. OCR disabled.")
 
 try:
-    from pdf2image import convert_from_bytes
+    from pdf2image import convert_from_path, pdfinfo_from_path
     PDF2IMAGE_AVAILABLE = True
 except ImportError:
     PDF2IMAGE_AVAILABLE = False
@@ -108,19 +110,37 @@ class OCRService:
             logger.error("pdf2image nicht verfügbar – poppler-utils installiert?")
             return OCRResult(text="", confidence=0.0, ocr_used=False)
 
+        tmp_path: Optional[str] = None
         try:
-            images = convert_from_bytes(content, dpi=300)
-            logger.info(f"📸 PDF → {len(images)} Seiten konvertiert")
+            # Write to temp file once — avoid holding all pages in RAM
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+                tmp.write(content)
+                tmp_path = tmp.name
 
-            all_text = []
-            all_confidences = []
+            info = pdfinfo_from_path(tmp_path)
+            page_count: int = info.get("Pages", 0)
+            logger.info(f"📸 PDF erkannt: {page_count} Seiten — verarbeite seitenweise")
 
-            for i, image in enumerate(images):
+            all_text: list[str] = []
+            all_confidences: list[float] = []
+
+            for page_num in range(1, page_count + 1):
+                # Load exactly one page — discard immediately after OCR
+                images = convert_from_path(
+                    tmp_path, dpi=300, first_page=page_num, last_page=page_num
+                )
+                if not images:
+                    continue
+                image = images[0]
                 processed = self._preprocess_image(image)
                 page_text, page_conf = self._ocr_single_image(processed)
                 all_text.append(page_text)
                 all_confidences.append(page_conf)
-                logger.debug(f"  Seite {i + 1}: {len(page_text)} Zeichen, Konfidenz: {page_conf:.1f}%")
+                del image, processed, images  # Free RAM immediately
+                logger.debug(
+                    f"  Seite {page_num}/{page_count}: {len(page_text)} Zeichen, "
+                    f"Konfidenz: {page_conf:.1f}%"
+                )
 
             combined_text = "\n\n".join(all_text)
             avg_confidence = (
@@ -129,19 +149,22 @@ class OCRService:
 
             logger.info(
                 f"✅ PDF-OCR abgeschlossen: {len(combined_text)} Zeichen, "
-                f"Konfidenz: {avg_confidence:.1f}%, {len(images)} Seiten"
+                f"Konfidenz: {avg_confidence:.1f}%, {page_count} Seiten"
             )
 
             return OCRResult(
                 text=combined_text,
                 confidence=avg_confidence,
                 ocr_used=True,
-                pages_processed=len(images),
+                pages_processed=page_count,
             )
 
         except Exception as e:
             logger.error(f"❌ PDF-OCR Fehler: {e}")
             return OCRResult(text="", confidence=0.0, ocr_used=True)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.unlink(tmp_path)
 
     def ocr_image(self, content: bytes) -> OCRResult:
         """Perform OCR on a single image file (PNG, JPG, TIFF)."""
