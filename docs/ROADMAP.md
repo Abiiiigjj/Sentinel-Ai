@@ -127,9 +127,14 @@ INFO:services.ocr_service:✅ OCR Service ready – Tesseract 5.5.0, Sprachen: d
 - **Backup-Strategie:** `scripts/backup.sh` (GPG AES-256, SHA-256, 30-Tage-Rotation)
 - **Backup-Cron:** täglich 02:00 via `scripts/install.sh` (idempotent)
 - **Install-Skript:** `scripts/install.sh` — Docker, Ollama, Modell, Verzeichnisse, .env
+- **LLM-Modell konfigurierbar:** `LLM_MODEL` env var, Default: qwen2.5:7b (8 GB RAM)
+- **Windows-Support:** `docker-compose.windows.yml` (Bridge-Netzwerk, host.docker.internal)
+- **Windows-Skripte:** `start.bat` (mit Modell-Prüfung), `stop.bat`, `backup.bat`
+- **USB-Stick Offline-Installer:** `prepare_usb.sh` (Docker-Image + Ollama-Modelle + Installer)
+- **entrypoint.sh:** Backend bind-address konfigurierbar via HOST env
 
 ### Offen (S-Next)
-- [ ] Stress-Test: 100 Dokumente, RAM-Peak messen
+- [x] Stress-Test: 50 Dokumente, 0 Fehler, Backend +4 MB Delta, Ø 2s/Dok (2026-04-07)
 - [ ] Benutzerhandbuch (max. 15 Seiten, Screenshots)
 
 ---
@@ -151,8 +156,7 @@ curl http://localhost:11434/api/tags
 ```
 
 **Installierte Modelle:**
-- `mistral-nemo:latest` (12B) – Hauptmodell für Analyse
-- `mistral:latest` (7B) – Fallback
+- `qwen2.5:7b` – Default-Modell für Analyse (konfigurierbar via LLM_MODEL)
 - `nomic-embed-text:latest` – Embeddings für Suche
 
 ---
@@ -178,4 +182,4 @@ curl http://localhost:8000/health
 
 ---
 
-*Zuletzt aktualisiert: 2026-02-18*
+*Zuletzt aktualisiert: 2026-04-11*

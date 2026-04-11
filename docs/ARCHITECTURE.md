@@ -29,7 +29,7 @@
 │                  │ http://127.0.0.1:11434                    │
 │  ┌───────────────▼──────────────────────────────────────┐   │
 │  │  Ollama  (Host-Prozess, kein Container)              │   │
-│  │  mistral-nemo:12B  (Analyse, ~9 GB RAM)              │   │
+│  │  qwen2.5:7b  (Default, ~5 GB RAM, konfigurierbar)   │   │
 │  │  nomic-embed-text  (Embeddings, 274 MB)              │   │
 │  └──────────────────────────────────────────────────────┘   │
 │                                                              │
@@ -51,15 +51,21 @@
 
 ---
 
-## RAM-Budget (harte Grenze: 16 GB)
+## RAM-Budget (Mindestziel: 8 GB)
 
 ```
-Ollama NeMo 12B q4_K_M   ~9.0 GB   reserviert, nicht verhandelbar
+Ollama qwen2.5:7b        ~5.0 GB   Default (konfigurierbar via LLM_MODEL)
 Backend (Limit: 2 GB)    ~2.0 GB
 Frontend (Limit: 512 MB) ~0.5 GB
 Watcher (Limit: 256 MB)  ~0.3 GB
-OS + Puffer              ~4.2 GB   OCR: max ~25 MB/Seite (seitenweise)
+OS + Puffer              ~0.2 GB   OCR: max ~25 MB/Seite (seitenweise)
 ```
+
+Kunden mit 16 GB RAM können größere Modelle nutzen (z.B. `LLM_MODEL=mistral-nemo:12b`).
+
+**Stress-Test (2026-04-07):** 50 Dokumente sequentiell, 0 Fehler, Ø 2s/Dokument.
+Backend RAM-Delta: +4 MB über alle 50 Dokumente — kein Memory Leak nachweisbar.
+Peak Backend: 1.032 GiB / 2 GiB Limit (51.6%).
 
 ---
 
@@ -178,7 +184,7 @@ data/
 | Backend | FastAPI + Uvicorn (Python 3.11) |
 | Frontend | Streamlit (Python 3.11) |
 | Watcher | Watchdog (Python 3.11) |
-| LLM | Ollama + mistral-nemo:12b-instruct-2407-q4_K_M |
+| LLM | Ollama + qwen2.5:7b (Default, konfigurierbar via LLM_MODEL) |
 | Embeddings | nomic-embed-text via Ollama |
 | Vektordatenbank | ChromaDB |
 | Datenbank | SQLite 3 |

@@ -5,14 +5,15 @@ Lokale, DSGVO-konforme KI-Dokumentenverarbeitung für Steuerbüros.
 Erster Kunde: Steuerberater in Kassel — kein IT-Wissen, erwartet Plug & Play.
 Hardware: Beelink SER7, 16 GB RAM, Ryzen 7, keine GPU.
 
-Geschäftsmodell: 300 € Hardware (einmalig) + 79 €/Monat Support.
+Geschäftsmodell: 350–500 € Einrichtung (einmalig) + 60–90 €/Monat Support.
+Zielkunde: Handwerksmeister, nicht technikaffin, Plug & Play.
 
 ## Stack
 | Komponente     | Technologie                              |
 |----------------|------------------------------------------|
 | Backend        | FastAPI :8000 (nur localhost)            |
 | Frontend       | Streamlit :8501 (sentinel-bridge)        |
-| LLM            | Ollama + Mistral NeMo 12B q4_K_M (Host) |
+| LLM            | Ollama + qwen2.5:7b (konfigurierbar via LLM_MODEL) |
 | Embeddings     | nomic-embed-text via Ollama              |
 | Vektoren       | ChromaDB                                 |
 | Datenbank      | SQLite + Trigger-Audit-Log (immutable)   |
@@ -21,15 +22,16 @@ Geschäftsmodell: 300 € Hardware (einmalig) + 79 €/Monat Support.
 | Container      | Docker Compose v2, 3 Container + Ollama  |
 | Website        | React 19 + TypeScript + Vite 6           |
 
-## RAM-Budget — harte Grenze: 16 GB
+## RAM-Budget — harte Grenze: 8 GB (Mindestziel)
 ```
-Ollama NeMo 12B q4_K_M   ~9 GB   (reserviert, nicht verhandelbar)
+Ollama qwen2.5:7b        ~5 GB   (konfigurierbar via LLM_MODEL)
 Backend (Limit: 2 GB)    ~2 GB
 Frontend (Limit: 512 MB) ~0.5 GB
 Watcher + OS             ~1.5 GB
-Peak-Puffer              ~3 GB   ← OCR seitenweise: max ~25 MB/Seite
+Peak-Puffer              ~1 GB   ← OCR seitenweise: max ~25 MB/Seite
 ```
 Jede Änderung mit RAM-Implikation gegen dieses Budget prüfen.
+Kunden mit 16 GB RAM können größere Modelle nutzen (z.B. mistral-nemo:12b).
 
 ## Roadmap-Status
 | Phase | Name                        | Status             |
@@ -58,6 +60,9 @@ Jede Änderung mit RAM-Implikation gegen dieses Budget prüfen.
 - [x] Backup-Cron täglich 02:00 (GPG AES-256, 30-Tage-Rotation)
 - [x] Install-Skript (`scripts/install.sh`) — Docker, Ollama, Modell, .env
 - [x] SEO — meta/OG-Tags, robots.txt, sitemap.xml
+- [x] LLM-Modell konfigurierbar via `LLM_MODEL` env (Default: qwen2.5:7b)
+- [x] Windows-Support: docker-compose.windows.yml, start/stop/backup.bat
+- [x] USB-Stick Offline-Installer (prepare_usb.sh)
 
 ## Sicherheitsregeln
 ```
