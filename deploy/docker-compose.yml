@@ -8,6 +8,7 @@ services:
     environment:
       - SERVICE_TYPE=backend
       - OLLAMA_HOST=http://127.0.0.1:11434
+      - LLM_MODEL=${LLM_MODEL:-qwen2.5:7b}
       - DATA_DIR=/app/data
       - VECTOR_STORE_DIR=/app/data/vectorstore
     volumes:

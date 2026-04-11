@@ -1,0 +1,87 @@
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: sentinelai-backend
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - SERVICE_TYPE=backend
+      - OLLAMA_HOST=http://host.docker.internal:11434
+      - LLM_MODEL=${LLM_MODEL:-qwen2.5:7b}
+      - DATA_DIR=/app/data
+      - VECTOR_STORE_DIR=/app/data/vectorstore
+      - HOST=0.0.0.0
+    volumes:
+      - ../data:/app/data
+      - ../logs:/app/logs
+    mem_limit: 2g
+    memswap_limit: 3g
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: sentinelai-frontend
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      - SERVICE_TYPE=frontend
+      - API_BASE=http://sentinelai-backend:8000
+      - APP_PASSWORD=${APP_PASSWORD}
+    volumes:
+      - ../data:/app/data:ro
+    mem_limit: 512m
+    memswap_limit: 768m
+    depends_on:
+      - backend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8501/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+
+  watcher:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: sentinelai-watcher
+    environment:
+      - SERVICE_TYPE=watcher
+      - WATCH_DIR=/app/data/inbox
+      - API_BASE=http://sentinelai-backend:8000
+    volumes:
+      - ../data:/app/data
+    mem_limit: 256m
+    memswap_limit: 384m
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"

@@ -1,5 +1,5 @@
 """
-LLM Service - Ollama Integration for Mistral NeMo 12B
+LLM Service - Ollama Integration
 Handles chat, streaming, and embeddings with full offline capability
 """
 import logging
@@ -16,7 +16,7 @@ class LLMService:
     def __init__(
         self,
         ollama_host: str = "http://localhost:11434",
-        model_name: str = "mistral-nemo:12b-instruct-2407-q4_K_M",
+        model_name: str = "qwen2.5:7b",
         embedding_model: str = "nomic-embed-text"
     ):
         self.ollama_host = ollama_host

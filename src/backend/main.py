@@ -95,7 +95,7 @@ async def _document_worker() -> None:
     """
     Processes documents from the queue one at a time.
     Sequential processing is intentional — prevents RAM spikes on 16 GB hardware
-    when OCR + embeddings + NeMo 12B run concurrently.
+    when OCR + embeddings + LLM run concurrently.
     """
     logger.info("📋 Document worker started")
     while True:

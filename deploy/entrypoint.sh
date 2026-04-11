@@ -6,11 +6,10 @@ set -e
 SERVICE_TYPE=${SERVICE_TYPE:-backend}
 
 if [ "$SERVICE_TYPE" = "backend" ]; then
-    echo "🚀 Starting SentinelAI Backend (SECURE MODE)..."
-    # WICHTIG: --host 127.0.0.1 bindet die API nur an Localhost.
-    # Kein Zugriff von außen möglich!
+    BIND_HOST=${HOST:-127.0.0.1}
+    echo "🚀 Starting SentinelAI Backend on ${BIND_HOST}:8000..."
     cd /app
-    exec uvicorn src.backend.main:app --host 127.0.0.1 --port 8000
+    exec uvicorn src.backend.main:app --host "$BIND_HOST" --port 8000
 
 elif [ "$SERVICE_TYPE" = "frontend" ]; then
     echo "🎨 Starting SentinelAI Frontend..."

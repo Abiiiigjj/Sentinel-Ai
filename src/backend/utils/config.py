@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     
     # Ollama Configuration
     OLLAMA_HOST: str = "http://host.docker.internal:11434"
-    LLM_MODEL: str = "mistral-nemo:12b-instruct-2407-q4_K_M"
+    LLM_MODEL: str = "qwen2.5:7b"
     EMBEDDING_MODEL: str = "nomic-embed-text"
     
     # Data Storage
