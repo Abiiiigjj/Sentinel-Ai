@@ -401,10 +401,11 @@ st.markdown("""
 
 # ============== TABS ==============
 
-tab_cockpit, tab_posteingang, tab_archiv = st.tabs([
+tab_cockpit, tab_posteingang, tab_archiv, tab_system = st.tabs([
     "Cockpit",
     "Posteingang",
-    "Archiv"
+    "Archiv",
+    "System"
 ])
 
 
@@ -836,6 +837,161 @@ with tab_archiv:
         st.info("Keine Dokumente gefunden.")
     else:
         st.warning("Backend nicht erreichbar.")
+
+
+# ==================== TAB D: SYSTEM ====================
+
+with tab_system:
+    st.markdown("## Systemstatus")
+
+    if not backend_ok:
+        st.error("Backend ist nicht erreichbar. Bitte starten Sie das System mit ./start_box.sh")
+    else:
+        sys_data = api_get("/health/system", timeout=5)
+
+        if sys_data:
+            # --- Uptime ---
+            uptime_s = sys_data.get("uptime_seconds", 0)
+            hours, remainder = divmod(int(uptime_s), 3600)
+            minutes, secs = divmod(remainder, 60)
+            uptime_str = f"{hours}h {minutes}m" if hours else f"{minutes}m {secs}s"
+
+            st.markdown(f"### Laufzeit: {uptime_str}")
+            st.markdown("---")
+
+            # --- RAM ---
+            st.markdown("### Arbeitsspeicher (RAM)")
+            ram_pct = sys_data.get("ram_used_percent", 0)
+            ram_used = sys_data.get("ram_used_gb", 0)
+            ram_total = sys_data.get("ram_total_gb", 0)
+            ram_available = sys_data.get("ram_available_gb", 0)
+
+            col_r1, col_r2, col_r3 = st.columns(3)
+            with col_r1:
+                st.metric("Belegt", f"{ram_used} GB")
+            with col_r2:
+                st.metric("Verfuegbar", f"{ram_available} GB")
+            with col_r3:
+                st.metric("Gesamt", f"{ram_total} GB")
+
+            st.progress(min(ram_pct / 100, 1.0))
+            if ram_pct >= 90:
+                st.error(f"RAM kritisch: {ram_pct:.0f}% belegt! System kann instabil werden.")
+            elif ram_pct >= 75:
+                st.warning(f"RAM-Auslastung hoch: {ram_pct:.0f}%")
+            else:
+                st.caption(f"RAM-Auslastung: {ram_pct:.0f}%")
+
+            st.markdown("---")
+
+            # --- Disk ---
+            st.markdown("### Festplatte")
+            disk_pct = sys_data.get("disk_used_percent", 0)
+            disk_free = sys_data.get("disk_free_gb", 0)
+            disk_total = sys_data.get("disk_total_gb", 0)
+            disk_used = round(disk_total - disk_free, 1)
+
+            col_d1, col_d2, col_d3 = st.columns(3)
+            with col_d1:
+                st.metric("Belegt", f"{disk_used} GB")
+            with col_d2:
+                st.metric("Frei", f"{disk_free} GB")
+            with col_d3:
+                st.metric("Gesamt", f"{disk_total} GB")
+
+            st.progress(min(disk_pct / 100, 1.0))
+            if disk_pct >= 90:
+                st.error(f"Speicher fast voll: {disk_pct:.0f}%! Bitte Daten archivieren oder loeschen.")
+            elif disk_pct >= 75:
+                st.warning(f"Speicherbelegung: {disk_pct:.0f}%")
+            else:
+                st.caption(f"Speicherbelegung: {disk_pct:.0f}%")
+
+            st.markdown("---")
+
+            # --- Warteschlange ---
+            st.markdown("### Verarbeitungswarteschlange")
+            q_size = sys_data.get("queue_size", 0)
+            q_processing = sys_data.get("queue_processing", False)
+
+            col_q1, col_q2 = st.columns(2)
+            with col_q1:
+                st.metric("Wartend", q_size)
+            with col_q2:
+                if q_processing:
+                    st.metric("Status", "Verarbeitet...")
+                elif q_size > 0:
+                    st.metric("Status", "Wartend")
+                else:
+                    st.metric("Status", "Leer")
+
+            st.markdown("---")
+
+            # --- Ollama / KI ---
+            st.markdown("### KI-Modell (Ollama)")
+            ollama_ok_sys = sys_data.get("ollama_connected", False)
+            model_name = sys_data.get("ollama_model", "unbekannt")
+
+            col_o1, col_o2 = st.columns(2)
+            with col_o1:
+                if ollama_ok_sys:
+                    st.metric("Status", "Online")
+                else:
+                    st.metric("Status", "Offline")
+            with col_o2:
+                st.metric("Modell", model_name)
+
+            if not ollama_ok_sys:
+                st.warning("Ollama ist nicht erreichbar. Dokumente koennen hochgeladen werden, aber KI-Analyse und Suche sind nicht verfuegbar.")
+
+            # --- Datenbank ---
+            st.markdown("---")
+            st.markdown("### Datenbank")
+            if stats_data:
+                col_db1, col_db2, col_db3 = st.columns(3)
+                with col_db1:
+                    st.metric("Dokumente", stats_data.get("total_documents", 0))
+                with col_db2:
+                    st.metric("PII-Faelle", stats_data.get("pii_documents", 0))
+                with col_db3:
+                    st.metric("Audit-Eintraege", stats_data.get("audit_entries", 0))
+
+            # --- Aufbewahrungsfristen ---
+            st.markdown("---")
+            st.markdown("### Aufbewahrungsfristen (HGB / AO)")
+            retention_data = api_get("/compliance/retention-overdue", timeout=10)
+            if retention_data:
+                overdue_count = retention_data.get("overdue_count", 0)
+                retention_years = retention_data.get("retention_years", 10)
+                st.caption(f"Aufbewahrungsfrist: {retention_years} Jahre (AO §147 / HGB §257)")
+                if overdue_count == 0:
+                    st.success("Keine Dokumente mit abgelaufener Aufbewahrungsfrist.")
+                else:
+                    st.warning(f"{overdue_count} Dokument(e) haben die Aufbewahrungsfrist ueberschritten.")
+                    with st.expander("Betroffene Dokumente anzeigen"):
+                        for od in retention_data.get("documents", []):
+                            st.markdown(
+                                f"- **{safe_html(od['filename'])}** — "
+                                f"Hochgeladen: {safe_html(od['uploaded_at'])}, "
+                                f"Alter: {od['age_years']} Jahre"
+                            )
+                    if st.button("Abgelaufene Dokumente loeschen", type="primary"):
+                        if st.session_state.get("confirm_retention_cleanup"):
+                            with st.spinner("Loeschung laeuft..."):
+                                cleanup_result = api_post("/compliance/retention-cleanup", timeout=60)
+                            if cleanup_result:
+                                deleted = cleanup_result.get("deleted_count", 0)
+                                st.success(f"{deleted} Dokument(e) geloescht (Audit-Log erstellt).")
+                            st.session_state.pop("confirm_retention_cleanup", None)
+                            st.rerun()
+                        else:
+                            st.session_state["confirm_retention_cleanup"] = True
+                            st.warning(
+                                "Achtung: Diese Aktion loescht alle Dokumente mit abgelaufener "
+                                "Aufbewahrungsfrist unwiderruflich. Nochmal klicken zum Bestaetigen."
+                            )
+        else:
+            st.warning("Systemdaten konnten nicht abgerufen werden.")
 
 
 # ============== FOOTER ==============

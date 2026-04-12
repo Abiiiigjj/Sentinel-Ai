@@ -46,10 +46,10 @@ Kunden mit 16 GB RAM können größere Modelle nutzen (z.B. mistral-nemo:12b).
 ### Offen
 - [ ] At-Rest-Verschlüsselung `/data` (LUKS oder SQLCipher) — DSGVO Art. 32
 - [ ] EU AI Act Art. 11 — technische Dokumentation
-- [ ] Aufbewahrungsfristen — automatische Löschung per Cron (HGB §257 / AO §147)
+- [x] Aufbewahrungsfristen — automatische Löschung per Background-Worker + manueller Trigger (HGB §257 / AO §147)
 - [x] Stress-Test: 50 Dokumente, RAM-Peak gemessen (2026-04-07)
 - [ ] Benutzerhandbuch (max. 15 Seiten, Screenshots)
-- [ ] Health-Dashboard in Streamlit
+- [x] Health-Dashboard in Streamlit (Tab "System": RAM, Disk, Queue, Ollama, Retention)
 - [ ] Kontaktformular auf Website (statt mailto)
 
 ### Abgeschlossen

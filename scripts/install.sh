@@ -146,17 +146,24 @@ if [ "$OLLAMA_READY" = false ]; then
 fi
 
 # KI-Modell herunterladen
-echo ""
-echo "[4/6] Pruefe KI-Modell (Mistral NeMo 12B)..."
+# LLM-Modell aus .env oder Default
+LLM_MODEL="${LLM_MODEL:-qwen2.5:7b}"
+if [ -f "$PROJECT_DIR/.env" ]; then
+    ENV_MODEL=$(grep "^LLM_MODEL=" "$PROJECT_DIR/.env" 2>/dev/null | cut -d'=' -f2)
+    [ -n "$ENV_MODEL" ] && LLM_MODEL="$ENV_MODEL"
+fi
 
-if ollama list 2>/dev/null | grep -q "mistral-nemo"; then
+echo ""
+echo "[4/6] Pruefe KI-Modell ($LLM_MODEL)..."
+
+if ollama list 2>/dev/null | grep -q "${LLM_MODEL%%:*}"; then
     echo "  Modell bereits vorhanden - OK"
 else
     check_internet "https://registry.ollama.ai" "Ollama Registry"
-    echo "  Lade Mistral NeMo 12B herunter (ca. 7 GB)..."
+    echo "  Lade $LLM_MODEL herunter..."
     echo "  Hinweis: Bei langsamer Verbindung kann dies 30-60 Minuten dauern."
     echo "  Das Skript laeuft weiter — bitte nicht abbrechen."
-    if ! ollama pull mistral-nemo; then
+    if ! ollama pull "$LLM_MODEL"; then
         echo "FEHLER: Modell-Download fehlgeschlagen."
         echo "  Bitte pruefen Sie Ihre Internetverbindung und fuehren Sie das Skript erneut aus."
         exit 1

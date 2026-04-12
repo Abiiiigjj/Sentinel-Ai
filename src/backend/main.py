@@ -52,10 +52,19 @@ ocr_service: Optional[OCRService] = None
 # Ollama connection status
 ollama_connected: bool = False
 
+# Server start time for uptime calculation
+_server_start_time: float = time.monotonic()
+
 # Async document processing queue — single worker to respect 16 GB RAM budget
 _job_queue: asyncio.Queue = asyncio.Queue()
 _job_status: dict[str, dict] = {}  # job_id -> {status, filename, result?, error?}
 _worker_task: Optional[asyncio.Task] = None
+_retention_task: Optional[asyncio.Task] = None
+
+# Retention cleanup interval — once per day (seconds)
+_RETENTION_CHECK_INTERVAL = 86400
+# Conservative default: 10 years (AO §147 Abs. 3 / HGB §257)
+RETENTION_YEARS = 10
 
 
 async def _wait_for_ollama(llm: LLMService, max_retries: int = 5) -> bool:
@@ -123,10 +132,70 @@ async def _document_worker() -> None:
             _job_queue.task_done()
 
 
+async def _retention_cleanup_worker() -> None:
+    """
+    Background worker that runs once daily.
+    Identifies and deletes documents past their legal retention period.
+    HGB §257 / AO §147: 10 years for tax-relevant documents.
+    """
+    logger.info("📋 Retention cleanup worker started (interval: 24h)")
+    while True:
+        await asyncio.sleep(_RETENTION_CHECK_INTERVAL)
+        try:
+            deleted = await _run_retention_cleanup()
+            if deleted:
+                logger.info(f"🗑️ Retention cleanup: {len(deleted)} document(s) deleted")
+            else:
+                logger.info("✅ Retention cleanup: no overdue documents")
+        except Exception as e:
+            logger.error(f"Retention cleanup failed: {e}")
+
+
+async def _run_retention_cleanup() -> list[dict]:
+    """
+    Core retention cleanup logic. Returns list of deleted documents.
+    Reusable by both the background worker and the manual endpoint.
+    """
+    if not database_service or not document_service or not audit_service:
+        logger.warning("Retention cleanup skipped: services not ready")
+        return []
+
+    cutoff = datetime.utcnow() - timedelta(days=RETENTION_YEARS * 365)
+    all_docs = database_service.get_all_documents(limit=_EXPORT_DOC_LIMIT)
+
+    overdue = [
+        d for d in all_docs
+        if datetime.fromisoformat(d["uploaded_at"]) < cutoff
+    ]
+
+    deleted: list[dict] = []
+    for doc in overdue:
+        doc_id = doc["id"]
+        filename = doc.get("filename", "unknown")
+        try:
+            success = await document_service.delete_document(doc_id)
+            if success:
+                await audit_service.log(
+                    user_id="system",
+                    action="retention_auto_delete",
+                    details=(
+                        f"Retention cleanup: '{filename}' deleted "
+                        f"(uploaded: {doc['uploaded_at']}, "
+                        f"retention: {RETENTION_YEARS}y, basis: AO §147 / HGB §257)"
+                    ),
+                )
+                deleted.append({"id": doc_id, "filename": filename})
+                logger.info(f"🗑️ Retention delete: {filename} ({doc_id})")
+        except Exception as e:
+            logger.error(f"Retention delete failed for {doc_id}: {e}")
+
+    return deleted
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager - initialize and cleanup services."""
-    global llm_service, document_service, vector_store, pii_service, audit_service, nlp_service, database_service, ocr_service, ollama_connected, _worker_task
+    global llm_service, document_service, vector_store, pii_service, audit_service, nlp_service, database_service, ocr_service, ollama_connected, _worker_task, _retention_task
     
     logger.info("🚀 Initializing SentinelAI Backend...")
     
@@ -169,15 +238,19 @@ async def lifespan(app: FastAPI):
     # Start document processing worker
     _worker_task = asyncio.create_task(_document_worker())
 
+    # Start retention cleanup worker (daily check)
+    _retention_task = asyncio.create_task(_retention_cleanup_worker())
+
     yield
 
     # Cleanup
-    if _worker_task:
-        _worker_task.cancel()
-        try:
-            await _worker_task
-        except asyncio.CancelledError:
-            pass
+    for task in (_worker_task, _retention_task):
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
     await audit_service.log("system", "shutdown", "SentinelAI Backend stopping")
     logger.info("👋 SentinelAI Backend shutdown complete")
 
@@ -328,6 +401,22 @@ class HealthResponse(BaseModel):
     disk_used_percent: float
 
 
+class SystemHealthResponse(BaseModel):
+    ram_total_gb: float
+    ram_used_gb: float
+    ram_available_gb: float
+    ram_used_percent: float
+    disk_free_gb: float
+    disk_total_gb: float
+    disk_used_percent: float
+    ollama_connected: bool
+    ollama_model: str
+    queue_size: int
+    queue_processing: bool
+    uptime_seconds: float
+    timestamp: datetime
+
+
 # ============== ENDPOINTS ==============
 
 @app.get("/health", response_model=HealthResponse)
@@ -353,6 +442,68 @@ async def health_check():
         disk_free_gb=disk_free_gb,
         disk_total_gb=disk_total_gb,
         disk_used_percent=disk_used_percent,
+    )
+
+
+def _read_ram_info() -> dict[str, float]:
+    """Read RAM info from /proc/meminfo (Linux). Returns GB values."""
+    try:
+        with open("/proc/meminfo", "r") as f:
+            meminfo: dict[str, int] = {}
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    meminfo[parts[0].rstrip(":")] = int(parts[1])  # kB
+        total_kb = meminfo.get("MemTotal", 0)
+        available_kb = meminfo.get("MemAvailable", 0)
+        used_kb = total_kb - available_kb
+        total_gb = round(total_kb / 1_048_576, 1)
+        used_gb = round(used_kb / 1_048_576, 1)
+        available_gb = round(available_kb / 1_048_576, 1)
+        used_pct = round((used_kb / total_kb) * 100, 1) if total_kb > 0 else 0.0
+        return {
+            "total_gb": total_gb,
+            "used_gb": used_gb,
+            "available_gb": available_gb,
+            "used_percent": used_pct,
+        }
+    except (OSError, KeyError, ZeroDivisionError):
+        return {"total_gb": 0, "used_gb": 0, "available_gb": 0, "used_percent": 0}
+
+
+@app.get("/health/system", response_model=SystemHealthResponse)
+async def system_health():
+    """Extended health info for the System dashboard (RAM, disk, queue, Ollama)."""
+    ram = _read_ram_info()
+
+    data_dir = settings.DATA_DIR if hasattr(settings, "DATA_DIR") else "/app/data"
+    try:
+        disk = shutil.disk_usage(data_dir)
+        disk_free_gb = round(disk.free / 1_073_741_824, 1)
+        disk_total_gb = round(disk.total / 1_073_741_824, 1)
+        disk_used_percent = round((disk.used / disk.total) * 100, 1)
+    except OSError:
+        disk_free_gb = disk_total_gb = disk_used_percent = 0.0
+
+    ollama_ok = await llm_service.health_check() if llm_service else False
+    processing = any(
+        j.get("status") == "processing" for j in _job_status.values()
+    )
+
+    return SystemHealthResponse(
+        ram_total_gb=ram["total_gb"],
+        ram_used_gb=ram["used_gb"],
+        ram_available_gb=ram["available_gb"],
+        ram_used_percent=ram["used_percent"],
+        disk_free_gb=disk_free_gb,
+        disk_total_gb=disk_total_gb,
+        disk_used_percent=disk_used_percent,
+        ollama_connected=ollama_ok,
+        ollama_model=settings.LLM_MODEL,
+        queue_size=_job_queue.qsize(),
+        queue_processing=processing,
+        uptime_seconds=round(time.monotonic() - _server_start_time, 0),
+        timestamp=datetime.utcnow(),
     )
 
 
@@ -853,6 +1004,27 @@ async def get_retention_overdue():
         "cutoff_date": cutoff.isoformat(),
         "overdue_count": len(overdue),
         "documents": overdue,
+    }
+
+
+@app.post("/compliance/retention-cleanup")
+async def trigger_retention_cleanup(http_request: Request):
+    """
+    Manually trigger retention cleanup.
+    Deletes all documents past the legal retention period (10 years).
+    Audit-logged. Idempotent — safe to call multiple times.
+    """
+    client_ip = _get_client_ip(http_request)
+    if not _check_rate_limit(client_ip, "export"):
+        raise HTTPException(429, "Zu viele Anfragen. Bitte warten Sie einen Moment.")
+
+    deleted = await _run_retention_cleanup()
+
+    return {
+        "retention_years": RETENTION_YEARS,
+        "legal_basis": "AO §147 Abs. 3 / HGB §257",
+        "deleted_count": len(deleted),
+        "deleted_documents": deleted,
     }
 
 

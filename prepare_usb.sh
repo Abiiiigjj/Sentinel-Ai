@@ -39,7 +39,7 @@ DEST="$USB_TARGET/sentinelai"
 
 # Step 1: Build and export Docker image
 echo "[1/5] Baue Docker Image..."
-docker compose -f "$SCRIPT_DIR/deploy/docker-compose.windows.yml" build
+docker compose -f "$SCRIPT_DIR/deploy/docker-compose.yml" build
 
 echo "[1/5] Exportiere Docker Image als .tar..."
 docker save sentinelai-backend sentinelai-frontend sentinelai-watcher -o "$DEST/docker-image/sentinelai-images.tar" 2>/dev/null || \
@@ -110,14 +110,27 @@ copy_ollama_model "$EMBEDDING_MODEL"
 echo "[OK] Ollama-Modelle kopiert."
 echo ""
 
-# Step 3: Copy application files
+# Step 3: Copy application files (Linux + Windows)
 echo "[3/5] Kopiere Anwendungsdateien..."
-cp "$SCRIPT_DIR/start.bat" "$DEST/app/"
-cp "$SCRIPT_DIR/stop.bat" "$DEST/app/"
-cp "$SCRIPT_DIR/backup.bat" "$DEST/app/"
-cp "$SCRIPT_DIR/deploy/docker-compose.windows.yml" "$DEST/app/"
+# Linux
+cp "$SCRIPT_DIR/start_box.sh" "$DEST/app/"
+cp "$SCRIPT_DIR/deploy/docker-compose.yml" "$DEST/app/deploy/"  2>/dev/null || {
+    mkdir -p "$DEST/app/deploy"
+    cp "$SCRIPT_DIR/deploy/docker-compose.yml" "$DEST/app/deploy/"
+}
+cp "$SCRIPT_DIR/scripts/backup.sh" "$DEST/app/scripts/" 2>/dev/null || {
+    mkdir -p "$DEST/app/scripts"
+    cp "$SCRIPT_DIR/scripts/backup.sh" "$DEST/app/scripts/"
+}
+chmod +x "$DEST/app/start_box.sh" "$DEST/app/scripts/backup.sh" 2>/dev/null || true
+# Windows
+cp "$SCRIPT_DIR/start.bat" "$DEST/app/" 2>/dev/null || true
+cp "$SCRIPT_DIR/stop.bat" "$DEST/app/" 2>/dev/null || true
+cp "$SCRIPT_DIR/backup.bat" "$DEST/app/" 2>/dev/null || true
+cp "$SCRIPT_DIR/deploy/docker-compose.windows.yml" "$DEST/app/deploy/" 2>/dev/null || true
+# Config
 cp "$SCRIPT_DIR/.env.example" "$DEST/app/.env" 2>/dev/null || echo "LLM_MODEL=$LLM_MODEL" > "$DEST/app/.env"
-mkdir -p "$DEST/app/data/inbox" "$DEST/app/data/documents" "$DEST/app/data/vectorstore"
+mkdir -p "$DEST/app/data/inbox" "$DEST/app/data/documents" "$DEST/app/data/vectorstore" "$DEST/app/data/audit"
 echo "[OK] Anwendungsdateien kopiert."
 echo ""
 
@@ -125,49 +138,87 @@ echo ""
 echo "[4/5] Erstelle Installationsanleitung..."
 cat > "$DEST/README_INSTALL.txt" << 'READMEEOF'
 ================================================================
-  SentinelAI Box — Offline-Installation (Windows 10/11)
+  SentinelAI Box — Offline-Installation
 ================================================================
 
 VORAUSSETZUNGEN:
-- Windows 10/11 (64-bit)
-- Mindestens 8 GB RAM
-- Docker Desktop: https://docs.docker.com/desktop/install/windows-install/
-- Ollama: https://ollama.com/download/windows
+- Linux (Ubuntu 22.04+) oder Windows 10/11 (64-bit)
+- Mindestens 8 GB RAM (16 GB empfohlen)
+- Docker + Docker Compose v2
+- Ollama
+
+================================================================
+  LINUX-INSTALLATION
+================================================================
+
+SCHRITT 1 — Docker installieren (falls nicht vorhanden)
+  sudo apt install docker.io docker-compose-plugin
+  sudo systemctl enable docker && sudo systemctl start docker
+  sudo usermod -aG docker $USER
+  → Abmelden und neu anmelden!
+
+SCHRITT 2 — Ollama installieren (falls nicht vorhanden)
+  curl -fsSL https://ollama.ai/install.sh | sh
+
+SCHRITT 3 — Ollama-Modelle offline laden
+  sudo systemctl start ollama
+  # Modellverzeichnis vom USB kopieren:
+  sudo cp -r ollama-models/models/* /usr/share/ollama/.ollama/models/
+  sudo chown -R ollama:ollama /usr/share/ollama/.ollama/models/
+  sudo systemctl restart ollama
+  # Pruefen:
+  ollama list
+
+SCHRITT 4 — Docker Image laden
+  docker load -i docker-image/sentinelai-images.tar
+
+SCHRITT 5 — Anwendung einrichten
+  cp -r app /opt/sentinelai
+  cd /opt/sentinelai
+  # .env bearbeiten und APP_PASSWORD setzen:
+  nano .env
+  # Starten:
+  ./start_box.sh
+
+TÄGLICHE NUTZUNG (Linux):
+  → ./start_box.sh     = System starten + Browser oeffnet sich
+  → docker compose -f deploy/docker-compose.yml down = Stoppen
+  → ./scripts/backup.sh = Backup erstellen
+  → Browser: http://localhost:8501
+
+================================================================
+  WINDOWS-INSTALLATION
+================================================================
 
 SCHRITT 1 — Docker Desktop installieren
-  → Datei: installer/DockerDesktop-Installer.exe
-  → Nach Installation: Neustart, Docker Desktop starten, warten bis "running"
+  → https://docs.docker.com/desktop/install/windows-install/
+  → Nach Installation: Neustart, Docker Desktop starten
 
 SCHRITT 2 — Ollama installieren
   → Datei: installer/OllamaSetup.exe
-  → Nach Installation: Terminal öffnen, prüfen mit: ollama --version
+  → ODER: https://ollama.com/download/windows
 
 SCHRITT 3 — Ollama-Modelle laden
-  → Terminal öffnen:
-    ollama create qwen2.5:7b -f ollama-models/qwen2_5_7b.modelfile
-    ollama create nomic-embed-text -f ollama-models/nomic-embed-text.modelfile
-
-  ODER (falls Modelfiles nicht funktionieren — mit Internet):
-    ollama pull qwen2.5:7b
-    ollama pull nomic-embed-text
+  → Terminal: ollama pull qwen2.5:7b
+  → Terminal: ollama pull nomic-embed-text
 
 SCHRITT 4 — Docker Image laden
-  → Terminal öffnen:
-    docker load -i docker-image/sentinelai-images.tar
+  → Terminal: docker load -i docker-image\sentinelai-images.tar
 
 SCHRITT 5 — Anwendung einrichten
   → Ordner "app" auf C:\SentinelAI kopieren
-  → In C:\SentinelAI die Datei .env öffnen und APP_PASSWORD setzen
+  → .env oeffnen und APP_PASSWORD setzen
   → start.bat doppelklicken
 
-TÄGLICHE NUTZUNG:
-  → start.bat  = System starten + Browser öffnet sich
+TÄGLICHE NUTZUNG (Windows):
+  → start.bat  = System starten + Browser oeffnet sich
   → stop.bat   = System herunterfahren
   → backup.bat = Backup auf externe Festplatte (E:\)
 
+================================================================
 BEI PROBLEMEN:
-  → Logs prüfen: docker logs sentinelai-backend
-  → Neustart: stop.bat, dann start.bat
+  → Logs: docker logs sentinelai-backend
+  → Neustart: System stoppen, dann neu starten
 ================================================================
 READMEEOF
 
